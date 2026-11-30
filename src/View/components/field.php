@@ -71,6 +71,10 @@ $checked = is_array($value) ? array_map('strval', $value) : [];
 $isGroup = $type === 'radio' || $type === 'checkbox-group' || $type === 'allergy-picker';
 // Liste de suggestions (combobox accessible) rendue après le champ : ['listbox' => 'id-de-la-liste']
 $listbox = $field['listbox'] ?? null;
+// Ligne du champ : form-row--required permet de mettre en évidence un champ obligatoire (formulaire d'évaluation).
+$rowClass = 'form-row form-row--' . $type
+    . ($required ? ' form-row--required' : '')
+    . ($error !== '' ? ' has-error' : '');
 ?>
 <?php if ($type === 'hidden') : ?>
 <input type="hidden" id="<?= View::e($fieldId) ?>" name="<?= View::e($name) ?>" value="<?= View::e($value) ?>">
@@ -82,7 +86,7 @@ $listbox = $field['listbox'] ?? null;
     <?php endif; ?>
 </div>
 <?php else : ?>
-<div class="form-row form-row--<?= View::e($type) ?><?= $error !== '' ? ' has-error' : '' ?>">
+<div class="<?= View::e($rowClass) ?>">
     <?php if ($isGroup) : ?>
         <span class="form-label" id="<?= View::e($fieldId) ?>-label"><?= View::e($label) ?></span>
     <?php else : ?>

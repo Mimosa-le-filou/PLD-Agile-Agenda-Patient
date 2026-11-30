@@ -13,13 +13,14 @@ use Aura\Service\CarePlanService;
 use Aura\Service\PatientRecordService;
 use Aura\Service\RecordEditService;
 use Aura\Service\EpisodeOfCareService;
+use Aura\Service\EvaluationService;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use LogicException;
 
 /**
- * Écrans d'un séjour : dossier (bandeau RG2, allergies, dossier complet éditable, prescriptions
- * validées, historique), ajout / retrait d'allergie et agenda du patient, jour ou semaine
+ * Écrans d'un séjour : dossier (bandeau RG2, allergies, dossier complet éditable, évaluations médicales,
+ * prescriptions validées, historique), ajout / retrait d'allergie et agenda du patient, jour ou semaine
  * (validation d'un soin).
  *
  * Routes : GET /sejour, POST /sejour/allergies/ajouter, POST /sejour/allergies/retirer, GET /agenda-patient.
@@ -32,7 +33,8 @@ final class EpisodeOfCareController
      * form.js : arrêt d'une ligne de prescription en AJAX ; confirm.js : confirmation du retrait d'une
      * allergie ; inline-edit.js : édition champ par champ du dossier complet ; record-menu.js : menu figé ;
      * date-input.js : dates saisies en JJ/MM/AAAA ; part-edit.js : modification d'une partie, fin de séjour
-     * et décès, avec la fenêtre de validation par un médecin.
+     * et décès, avec la fenêtre de validation par un médecin ; evaluation-delete.js : suppression logique d'une
+     * évaluation (UC5), fenêtre de confirmation et retrait immédiat de l'historique.
      */
     private const RECORD_SCRIPTS = [
         '/js/form.js',
@@ -41,6 +43,7 @@ final class EpisodeOfCareController
         '/js/record-menu.js',
         '/js/date-input.js',
         '/js/part-edit.js',
+        '/js/evaluation-delete.js',
     ];
     /**
      * agenda.js : filtres, impression et dialogue d'action sur un soin ; auto-submit.js : changement de jour
@@ -63,11 +66,15 @@ final class EpisodeOfCareController
         private ?EpisodeOfCareService $episodeOfCareService = null,
         private ?AllergyIntoleranceService $allergyIntoleranceService = null,
         private ?RecordEditService $recordEditService = null,
-        private ?AppointmentService $appointmentService = null
+        private ?AppointmentService $appointmentService = null,
+        private ?EvaluationService $evaluationService = null
     ) {
     }
 
-    /** GET /sejour?id=… : dossier d'un séjour, bandeau identité + allergies en tête (RG2). */
+    /**
+     * GET /sejour?id=… : dossier d'un séjour, bandeau identité + allergies en tête (RG2). Après l'enregistrement
+     * d'une évaluation, l'URL porte aussi &evaluation=… (identifiant, pour le message de confirmation).
+     */
     public function show(): void
     {
         $id = self::readId($_GET['id'] ?? null);
@@ -254,7 +261,48 @@ final class EpisodeOfCareController
             'prescriptions' => $this->carePlanService?->validatedLines($idEpisodeOfCare, $record['allergens']) ?? [],
             // Médecins proposés pour le bouton « Arrêter ».
             'doctors' => $this->carePlanService?->doctors() ?? [],
-        ], $title, self::RECORD_SCRIPTS);
+        ] + $this->evaluations($idEpisodeOfCare), $title, self::RECORD_SCRIPTS);
+    }
+
+    /**
+     * Section « Évaluations et suivi » (UC3) : évaluations actives du séjour, de la plus récente à la plus
+     * ancienne (le séjour a déjà été vérifié par showRecord(), 404 sinon), et les messages de retour :
+     * évaluation enregistrée (?evaluation=…) ou modifiée (&modifications=n, UC4), évaluation supprimée
+     * (?evaluationRemoved=…, UC5, sans JavaScript). Médecins habilités : fenêtre de suppression
+     * (authentification factice). Sans EvaluationService, la section n'est pas affichée.
+     *
+     * @return array{evaluationsEnabled: bool, evaluations: list<array<string, mixed>>,
+     *               savedEvaluation: ?array<string, mixed>, evaluationChanges: ?int, evaluationRemoved: bool,
+     *               evaluationDoctors: array<string, string>}
+     */
+    private function evaluations(int $idEpisodeOfCare): array
+    {
+        if ($this->evaluationService === null) {
+            return [
+                'evaluationsEnabled' => false, 'evaluations' => [], 'savedEvaluation' => null,
+                'evaluationChanges' => null, 'evaluationRemoved' => false, 'evaluationDoctors' => [],
+            ];
+        }
+        $evaluations = $this->evaluationService->history($idEpisodeOfCare);
+        $savedId = self::readId($_GET['evaluation'] ?? null);
+        $saved = null;
+        foreach ($evaluations as $evaluation) {
+            if ($savedId !== null && $evaluation['id'] === (string) $savedId) {
+                $saved = $evaluation;
+            }
+        }
+        $changes = $_GET['modifications'] ?? null;
+
+        return [
+            'evaluationsEnabled' => true,
+            'evaluations' => $evaluations,
+            'savedEvaluation' => $saved,
+            'evaluationChanges' => $saved !== null && is_string($changes) && ctype_digit($changes)
+                ? (int) $changes
+                : null,
+            'evaluationRemoved' => self::readId($_GET['evaluationRemoved'] ?? null) !== null,
+            'evaluationDoctors' => $this->evaluationService->doctors(),
+        ];
     }
 
     /** Id lu dans la requête (query string ou corps du POST) ; null si absent ou mal formé. */

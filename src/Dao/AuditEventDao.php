@@ -87,6 +87,34 @@ class AuditEventDao
     }
 
     /**
+     * Traces de plusieurs objets d'un même type en une seule requête (ex. suivi des modifications de chaque
+     * évaluation d'un séjour), groupées par objet et du plus récent au plus ancien. Un objet sans trace a une liste
+     * vide.
+     *
+     * @param list<string> $entityIds
+     * @return array<string, AuditEvent[]> entityId => traces
+     */
+    public function findByEntities(string $entity, array $entityIds): array
+    {
+        $grouped = array_fill_keys(array_map('strval', $entityIds), []);
+        if ($grouped === []) {
+            return [];
+        }
+        $ids = implode(', ', array_fill(0, count($grouped), '?'));
+        $stmt = $this->pdo->prepare(
+            'SELECT ' . self::COLUMNS . ' FROM AuditEvent
+             WHERE entity = ? AND entityId IN (' . $ids . ')
+             ORDER BY recordedAt DESC, idAuditEvent DESC'
+        );
+        $stmt->execute([$entity, ...array_keys($grouped)]);
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $grouped[(string) $r['entityId']][] = $this->mapToEntity($r);
+        }
+
+        return $grouped;
+    }
+
+    /**
      * Dernier auteur d'un changement de statut, par soin planifié (« réalisé par … »).
      *
      * @param list<string> $idAppointments

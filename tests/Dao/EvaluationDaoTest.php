@@ -119,9 +119,9 @@ final class EvaluationDaoTest extends TestCase
         self::assertSame('SINUS', $cardio->getValueCodeableConcept());
         self::assertSame('ECG : sinusal régulier, 70 bpm', $cardio->getInterpretation());
 
-        $ofEpisode = $this->impressions->findByEpisodeOfCare(1);
+        $ofEpisode = $this->impressions->findActiveByEpisodeOfCare(1);
         self::assertContains($id, $this->impressionIds($ofEpisode));
-        self::assertSame([], $this->impressions->findByEpisodeOfCare(999999), 'autre séjour : rien');
+        self::assertSame([], $this->impressions->findActiveByEpisodeOfCare(999999), 'autre séjour : rien');
     }
 
     public function testShockRoomImpressionIsSavedWithItsAssessment(): void
@@ -223,11 +223,11 @@ final class EvaluationDaoTest extends TestCase
     {
         $id = $this->impressions->insert($this->shockRoomImpression());
 
-        self::assertTrue($this->impressions->markRemoved($id));
-        self::assertFalse($this->impressions->markRemoved($id), 'déjà retirée');
+        self::assertTrue($this->impressions->softDelete($id));
+        self::assertFalse($this->impressions->softDelete($id), 'déjà retirée');
 
         self::assertNull($this->impressions->findById($id));
-        self::assertNotContains($id, $this->impressionIds($this->impressions->findByEpisodeOfCare(1)));
+        self::assertNotContains($id, $this->impressionIds($this->impressions->findActiveByEpisodeOfCare(1)));
         self::assertNull((new ShockRoomAssessmentDao($this->pdo))->findByClinicalImpression($id), 'le bilan suit');
         self::assertFalse($this->impressions->update(new ClinicalImpression(
             $id,
@@ -249,8 +249,8 @@ final class EvaluationDaoTest extends TestCase
         $first = $observations->findByClinicalImpression($id)[0];
         $idFirst = (string) $first->getIdClinicalObservation();
 
-        self::assertTrue($observations->markRemoved($idFirst));
-        self::assertFalse($observations->markRemoved($idFirst), 'déjà retirée');
+        self::assertTrue($observations->softDelete($idFirst));
+        self::assertFalse($observations->softDelete($idFirst), 'déjà retirée');
         self::assertNull($observations->findById($idFirst));
         self::assertSame([], $observations->findByClinicalImpression($id));
         self::assertFalse($observations->update($first), 'une fiche retirée ne se modifie plus');
@@ -269,6 +269,124 @@ final class EvaluationDaoTest extends TestCase
                 static fn(ClinicalObservation $o) => $o->getIdClinicalObservation(),
                 $observations->findByClinicalImpression($id)
             )
+        );
+    }
+
+    public function testHistoryIsSortedByClinicalTimeWithObservationsLoadedTogether(): void
+    {
+        $early = $this->impressions->insert($this->standard('2030-03-01 08:00:00', 'Zzdao matin', 'A'));
+        $late = $this->impressions->insert($this->standard('2030-03-01 18:00:00', 'Zzdao soir', 'V'));
+        $removed = $this->impressions->insert($this->standard('2030-03-01 12:00:00', 'Zzdao midi', 'P'));
+        $this->impressions->softDelete($removed);
+
+        $history = array_values(array_filter(
+            $this->impressions->findActiveByEpisodeOfCare('1'),
+            static fn (ClinicalImpression $i): bool
+                => in_array($i->getIdClinicalImpression(), [$early, $late, $removed], true)
+        ));
+
+        self::assertSame([$late, $early], $this->impressionIds($history), 'plus récente d\'abord, sans la supprimée');
+        self::assertSame('V', $history[0]->getObservations()[0]->getValueCodeableConcept(), 'fiches de chacune');
+        self::assertSame('A', $history[1]->getObservations()[0]->getValueCodeableConcept());
+        self::assertSame(
+            [$early => [], 'inconnue' => []],
+            array_map(
+                static fn (array $list): array => [],
+                (new ClinicalObservationDao($this->pdo))->findByClinicalImpressions([$early, 'inconnue'])
+            ),
+            'groupées par évaluation, liste vide si aucune fiche'
+        );
+    }
+
+    public function testOptimisticUpdateWritesOnlyIfTheRowIsStillAsRead(): void
+    {
+        $id = $this->impressions->insert($this->standard('2030-03-01 08:00:00', 'Zzdao lu', 'A'));
+        $read = $this->impressions->findById($id);
+        self::assertNotNull($read);
+
+        // Un collègue modifie l'en-tête entre la lecture et l'écriture.
+        $this->pdo->prepare('UPDATE ClinicalImpression SET summary = :s WHERE idClinicalImpression = :id')
+            ->execute(['s' => 'Modifié par un collègue', 'id' => $id]);
+        $mine = $this->withSummary($read, 'Ma correction');
+        self::assertFalse($this->impressions->update($mine, $read), 'conflit : rien n\'est écrit');
+        self::assertSame('Modifié par un collègue', $this->impressions->findById($id)?->getSummary());
+
+        $fresh = $this->impressions->findById($id);
+        self::assertNotNull($fresh);
+        self::assertTrue($this->impressions->update($this->withSummary($fresh, 'Ma correction'), $fresh));
+        self::assertSame('Ma correction', $this->impressions->findById($id)?->getSummary());
+        self::assertTrue(
+            $this->impressions->update($this->withSummary($fresh, 'Ma correction'), $fresh),
+            'réécrite à l\'identique (même correction déjà appliquée) : pas un conflit'
+        );
+
+        $observation = $fresh->getObservations()[0];
+        $changed = new ClinicalObservation(
+            $observation->getIdClinicalObservation(),
+            $id,
+            $observation->getCategory(),
+            $observation->getEffectiveDateTime(),
+            'U'
+        );
+        self::assertTrue($this->impressions->updateObservation($changed, $observation));
+        $other = new ClinicalObservation(
+            $observation->getIdClinicalObservation(),
+            $id,
+            $observation->getCategory(),
+            $observation->getEffectiveDateTime(),
+            'P'
+        );
+        self::assertFalse(
+            $this->impressions->updateObservation($other, $observation),
+            'la fiche ne porte plus les valeurs lues (« A ») : conflit'
+        );
+        self::assertFalse($this->impressions->softDeleteObservation($observation), 'retrait refusé aussi');
+        self::assertTrue($this->impressions->softDeleteObservation($changed));
+    }
+
+    public function testSoftDeleteOfAnImpressionAlsoRemovesItsObservationsWithoutDeletingRows(): void
+    {
+        $id = $this->impressions->insert($this->standard('2030-03-01 08:00:00', 'Zzdao à supprimer', 'A'));
+
+        self::assertTrue($this->impressions->softDelete($id));
+
+        $stmt = $this->pdo->prepare(
+            'SELECT COUNT(*) AS total, SUM(removedAt IS NOT NULL) AS removed FROM ClinicalObservation
+             WHERE idClinicalImpression = :id'
+        );
+        $stmt->execute(['id' => $id]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        self::assertSame(['total' => 1, 'removed' => 1], array_map('intval', $row), 'fiche conservée, retirée');
+        self::assertNull($this->impressions->findForUpdate($id), 'plus lue, même verrouillée');
+    }
+
+    /** Évaluation classique du séjour 1 avec une fiche neurologique. */
+    private function standard(string $at, string $summary, string $neurological): ClinicalImpression
+    {
+        $date = new DateTimeImmutable($at);
+
+        return new ClinicalImpression(
+            null,
+            1,
+            'PRA01',
+            ClinicalImpression::KIND_STANDARD,
+            $date,
+            summary: $summary,
+            details: ['mgSummary1' => 'Zzdao'],
+            observations: [$this->observation(ClinicalObservation::CATEGORY_NEUROLOGICAL, $neurological, null, $date)]
+        );
+    }
+
+    private function withSummary(ClinicalImpression $impression, string $summary): ClinicalImpression
+    {
+        return new ClinicalImpression(
+            $impression->getIdClinicalImpression(),
+            $impression->getIdEpisodeOfCare(),
+            $impression->getIdPractitioner(),
+            $impression->getKind(),
+            $impression->getEffectiveDateTime(),
+            summary: $summary,
+            details: $impression->getDetails()
         );
     }
 
@@ -337,10 +455,14 @@ final class EvaluationDaoTest extends TestCase
             self::assertSame(1062, $e->errorInfo[1] ?? null);
             self::assertStringContainsString('uq_clinicalimpression_shockroom', $e->getMessage());
         }
-        self::assertSame([$first], $this->impressionIds($this->impressions->findByEpisodeOfCare(1)), 'rien d\'écrit');
+        self::assertSame(
+            [$first],
+            $this->impressionIds($this->impressions->findActiveByEpisodeOfCare(1)),
+            'rien d\'écrit'
+        );
 
         // Retirer le bilan (UC8) libère la place : un nouveau bilan peut être saisi.
-        self::assertTrue($this->impressions->markRemoved($first));
+        self::assertTrue($this->impressions->softDelete($first));
         self::assertNotSame($first, $this->impressions->insert($this->shockRoomImpression()));
     }
 

@@ -7,8 +7,10 @@
 // Attend : form[data-ajax] ; lignes .form-row, zone .form-actions (components/form.php).
 // Appel réseau : POST vers l'attribut action, corps FormData (jeton CSRF dans le champ csrf quand le
 // formulaire en a un), en-têtes Accept: application/json et X-Requested-With: XMLHttpRequest.
-// Réponse : {ok: false, errors: {champ: message}} (422) ou {ok: true, redirect: '/…'}.
-// Événement émis : aura:form-errors (form-sections.js ouvre les sections en erreur).
+// Réponse : {ok: false, errors: {champ: message}} (422 ; 409 avec conflict: true pour une modification
+// concurrente) ou {ok: true, redirect: '/…'}.
+// Événement émis : aura:form-errors, detail {status, data} (form-sections.js ouvre les sections en erreur,
+// evaluation-form.js affiche le conflit 409 et le récapitulatif des erreurs).
 
 const GENERIC_ERROR_MESSAGE = "L'enregistrement a échoué. Veuillez réessayer.";
 
@@ -75,6 +77,7 @@ document.querySelectorAll('form[data-ajax]').forEach(form => {
         clearFormErrors(form);
 
         let data;
+        let status = 0;
         let redirected = false;
         try {
             // getAttribute : un champ nommé « action » masquerait form.action (même piège que agenda.js).
@@ -86,6 +89,7 @@ document.querySelectorAll('form[data-ajax]').forEach(form => {
                     'X-Requested-With': 'XMLHttpRequest',
                 },
             });
+            status = response.status;
             data = await response.json();
         } catch (e) {
             data = null;
@@ -100,7 +104,7 @@ document.querySelectorAll('form[data-ajax]').forEach(form => {
                 showFormError(form, GENERIC_ERROR_MESSAGE);
             }
             // Les sections repliées (form-sections.js) s'ouvrent sur le champ en erreur.
-            form.dispatchEvent(new CustomEvent('aura:form-errors'));
+            form.dispatchEvent(new CustomEvent('aura:form-errors', { detail: { status, data } }));
         } else if (data.redirect) {
             // Succès : le serveur indique le dossier du séjour créé. Le formulaire reste bloqué
             // pendant le changement de page.

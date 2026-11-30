@@ -54,6 +54,9 @@ l'authentification des praticiens.
 | `POST /sejour/deces` | Déclaration du décès (date et heure) : le patient est marqué décédé, le séjour en cours se termine à cette heure et ses soins encore prévus sont annulés. JSON, CSRF, auth. factice d'un médecin, tracée. |
 | `GET /evaluations/new?idEpisodeOfCare=` | Nouvelle évaluation médicale classique par systèmes (UC1) : bandeau collant (RG2), sections repliables avec compteur, accès aux sections ; 404 si le séjour est inexistant ou clos. |
 | `POST /evaluations/create?idEpisodeOfCare=` | Enregistrement de l'évaluation et de ses fiches de suivi (AJAX via `form.js` après la fenêtre d'auth. factice d'un médecin, `evaluation-form.js`) : CSRF (403), praticien non habilité (403), séjour inexistant ou clos (404), erreurs par champ en JSON (422), sinon `{ok, redirect}` vers le dossier ; tracé dans AuditEvent. |
+| `GET /evaluations/edit?id=` | Modification d'une évaluation classique (UC4) : même formulaire, pré-rempli, avec l'empreinte de version (`version`) et les valeurs initiales (`data-old`) ; 400 identifiant invalide, 404 inexistante ou supprimée. |
+| `POST /evaluations/update?id=` | Enregistrement de la modification (AJAX via `form.js`) : CSRF ou praticien non habilité (403), inexistante (404), évaluation modifiée entre-temps (409 `{conflict: true}`, rien n'est écrit), saisie invalide ou aucune modification (422) ; une trace AuditEvent par champ modifié (oldValue → newValue). |
+| `POST /evaluations/delete` | Suppression logique d'une évaluation classique (UC5, `evaluation-delete.js`, champ `id`) : `removedAt` sur l'évaluation et ses fiches, aucun DELETE SQL, trace d'annulation dans AuditEvent ; 403 (CSRF, non médecin), 404 (inexistante ou déjà supprimée), 422 (médecin ou mot de passe manquant) ; JSON `{ok, id, message}` ou 303 vers le dossier. |
 | `GET /care-plans?idEpisodeOfCare=` | Prescriptions du séjour (statut de validation RG5, période, note, allergène signalé). |
 | `GET /care-plans/new?idEpisodeOfCare=`, `POST /care-plans/create?idEpisodeOfCare=` | Nouvelle prescription (écran B3) ; l'enregistrement (CSRF, auth. factice du prescripteur) planifie aussi ses soins. |
 | `POST /care-plans/validate?idEpisodeOfCare=` | Validation d'une ordonnance par un médecin habilité (RG5, CSRF, auth. factice). |
@@ -914,6 +917,7 @@ classDiagram
         +insert(event) int
         +findForRecord(idPatient, idEpisode, limit) array
         +findByEntity(entity, entityId) array
+        +findByEntities(entity, entityIds) array
     }
     class CarePlanDao {
         +findByEpisodeOfCare(idEpisodeOfCare) array
@@ -958,17 +962,23 @@ classDiagram
     }
     class ClinicalImpressionDao {
         +findById(idClinicalImpression) ?ClinicalImpression
-        +findByEpisodeOfCare(idEpisodeOfCare) array
+        +findForUpdate(idClinicalImpression) ?ClinicalImpression
+        +findActiveByEpisodeOfCare(idEpisodeOfCare) array
         +insert(impression) string
-        +update(impression) bool
-        +markRemoved(idClinicalImpression) bool
+        +update(impression, expected) bool
+        +softDelete(idClinicalImpression) bool
+        +insertObservation(observation, idClinicalImpression) string
+        +updateObservation(observation, expected) bool
+        +softDeleteObservation(expected) bool
     }
     class ClinicalObservationDao {
         +findById(idClinicalObservation) ?ClinicalObservation
         +findByClinicalImpression(idClinicalImpression) array
+        +findByClinicalImpressions(idClinicalImpressions) array
         +insert(observation, idClinicalImpression) string
-        +update(observation) bool
-        +markRemoved(idClinicalObservation) bool
+        +update(observation, expected) bool
+        +softDelete(idClinicalObservation, expected) bool
+        +softDeleteByClinicalImpression(idClinicalImpression) int
     }
     class ShockRoomAssessmentDao {
         +findByClinicalImpression(idClinicalImpression) ?ShockRoomAssessment
@@ -1021,6 +1031,15 @@ relit la colonne JSON `details`. `ShockRoomAssessmentDao` construit ses requête
 leurs ids `VARCHAR(20)` par `MAX(CAST(id AS UNSIGNED)) + 1 … FOR UPDATE` et ne lisent que les lignes actives
 (`removedAt IS NULL`, celui de l'évaluation pour un bilan). Au sprint 2, `EvaluationService` les utilise pour l'UC1
 (création d'une évaluation classique) et l'historique du dossier.
+
+UC3 à UC5 (sprint 2, US-03 / US-05 / US-06) : `findActiveByEpisodeOfCare()` lit l'historique trié par
+`effectiveDateTime DESC` et charge les fiches de toutes les évaluations en une requête
+(`ClinicalObservationDao::findByClinicalImpressions()`). Concurrence optimiste : `update(nouvelle, attendue)` ajoute
+à l'UPDATE la clause « colonnes modifiables encore égales à celles lues » (`<=>`, `JSON_EQUALS` pour `details`) et
+renvoie false si la ligne a changé ; `findForUpdate()` relit l'évaluation verrouillée (`FOR UPDATE`) dans la
+transaction de modification ou de suppression. L'évaluation est la racine de l'agrégat : le service passe par
+`ClinicalImpressionDao` pour ses fiches (`insertObservation`, `updateObservation`, `softDeleteObservation`).
+`softDelete()` met `removedAt` sur l'évaluation et ses fiches : aucune requête DELETE (RG10).
 
 ### Services de l'admission et des patients
 
@@ -1151,6 +1170,14 @@ classDiagram
         +doctors() array
         +form(idEpisodeOfCare) ?array
         +history(idEpisodeOfCare) array
+        +getHistoryByEpisode(idEpisodeOfCare) array
+        +editForm(idClinicalImpression) ?array
+        +updateStandard(idClinicalImpression, input) array
+        +softDelete(idClinicalImpression, input) array
+        +toInput(impression)$ array
+        +fingerprint(input)$ string
+        +fieldLabel(field)$ string
+        +presentTrail(events, practitionerNames)$ array
         +present(impression, practitionerNames)$ array
     }
 
@@ -1192,6 +1219,19 @@ vérifie le séjour (inexistant ou clos : 404), le médecin (hors liste des prat
 l'authentification factice (422), puis écrit l'évaluation, ses fiches renseignées et la trace `AuditEvent` (champ
 `creation`, auteur « Dr … (médecin, authentification factice) ») dans une seule transaction. Les refus sont des
 `EvaluationRejected` qui portent les erreurs et le code HTTP.
+
+Modification (UC4) : `editForm()` pré-remplit le formulaire (`toInput()`) et y joint l'empreinte `version`
+(SHA-256 des champs modifiables normalisés, `fingerprint()`). `updateStandard()` contrôle droits et saisie comme la
+création, puis, dans une transaction : relit l'évaluation verrouillée, compare son empreinte à celle du formulaire
+(différente : 409, rien n'est écrit), calcule les champs modifiés (aucun : 422), met à jour l'en-tête avec la clause
+optimiste, crée, met à jour ou retire les fiches système par système, recalcule la DER si le niveau d'agression
+change, et écrit une trace `AuditEvent` par champ modifié (`field` = nom du champ du formulaire, `oldValue`,
+`newValue`, `detail` = libellé). Suppression (UC5) : `softDelete()` exige un médecin habilité (403) et son mot de
+passe (422), retire l'évaluation et ses fiches (`removedAt`) et trace l'annulation (champ `suppression`, motif
+facultatif dans `detail`). `history()` joint à chaque évaluation son **suivi des modifications** (retour PO du
+30/11/2026) : toutes ses traces lues en une requête (`AuditEventDao::findByEntities()`), mises en forme par
+`presentTrail()` (une entrée par création, enregistrement ou suppression, avec date, auteur et, champ par champ,
+ancienne et nouvelle valeur, codes des listes traduits en libellés), affichées par `components/evaluation_trail.php`.
 
 ### Services des prescriptions, de l'agenda et des équipes
 
@@ -1327,6 +1367,9 @@ classDiagram
     class EvaluationController {
         +newForm() void
         +create() void
+        +editForm() void
+        +update() void
+        +delete() void
         +readInput(post)$ array
     }
 
@@ -1420,6 +1463,19 @@ classDiagram
   `DerivedMeasuresService::basalEnergyExpenditure()` (Harris et Benedict révisée) × niveau d'agression. Les
   messages des contrôles natifs du navigateur sont traduits en français sur toutes les pages
   (`public/js/validation-fr.js`).
+- **Modification et suppression d'une évaluation** (sprint 2, US-05 / US-06, 2026-11-30) : concurrence optimiste
+  sans colonne de version ajoutée au modèle v2 : l'empreinte des valeurs affichées (SHA-256, champ caché `version`)
+  est comparée, à l'enregistrement, à celle de l'évaluation relue verrouillée (`FOR UPDATE`) ; les UPDATE portent en
+  plus la clause « valeurs encore égales à celles lues ». Conflit : 409, rien n'est écrit, le médecin recharge. Une
+  trace `AuditEvent` par champ modifié. Un système vidé retire sa fiche (`removedAt`). La DER enregistrée est gardée
+  tant que le niveau d'agression ne change pas. Suppression logique seulement (RG10), avec motif facultatif ; les
+  deux actions restent possibles sur un séjour clos (résultats tardifs) et sont réservées aux médecins habilités.
+  Sans connexion des praticiens, les boutons sont visibles de tous mais l'action exige un médecin (403 sinon).
+- **Suivi des modifications et champs obligatoires** (retour PO du 30/11/2026) : chaque évaluation du dossier montre
+  qui l'a créée et modifiée, quand, et l'ancienne et la nouvelle valeur de chaque champ (lecture seule, à partir
+  des traces `AuditEvent` déjà écrites). Dans les formulaires d'évaluation, les champs obligatoires sont mis en
+  évidence (badge « Obligatoire », liseré rouge tant qu'ils sont vides, badge sur le titre de la section, règles
+  rappelées en tête) ; `components/field.php` ajoute la classe `form-row--required` aux champs obligatoires.
 - **Schéma** : toute modification se fait dans `schema.sql` (base recréée) ; les fichiers `migrations/` mettent à
   jour une base existante, dans l'ordre de leurs noms, et se rejouent sans erreur.
 

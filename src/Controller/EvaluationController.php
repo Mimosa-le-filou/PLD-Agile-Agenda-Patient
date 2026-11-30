@@ -11,10 +11,13 @@ use Aura\Service\EvaluationRejected;
 use Aura\Service\EvaluationService;
 
 /**
- * Évaluations médicales d'un séjour (sprint 2, UC1 « Créer une évaluation médicale classique ») :
- *  - GET /evaluations/new?idEpisodeOfCare=… : formulaire par systèmes, bandeau patient collant (RG2) ;
+ * Évaluations médicales classiques d'un séjour :
+ *  - GET /evaluations/new?idEpisodeOfCare=… : formulaire par systèmes, bandeau patient collant (RG2) (UC1) ;
  *  - POST /evaluations/create?idEpisodeOfCare=… : enregistrement, envoyé en AJAX par form.js après la
- *    fenêtre d'authentification factice du médecin (evaluation-form.js).
+ *    fenêtre d'authentification factice du médecin (evaluation-form.js) (UC1) ;
+ *  - GET /evaluations/edit?id=… : même formulaire, pré-rempli, avec l'empreinte de version (UC4) ;
+ *  - POST /evaluations/update?id=… : modification ; 409 si l'évaluation a changé depuis l'ouverture (UC4) ;
+ *  - POST /evaluations/delete (champ id) : suppression logique depuis le dossier, sans DELETE SQL (UC5).
  *
  * Même fonctionnement que les prescriptions (CarePlanController) : jeton CSRF obligatoire (403 sinon),
  * validation serveur avant toute écriture, réponses JSON pour form.js — 422 {ok: false, errors: {champ:
@@ -48,6 +51,8 @@ final class EvaluationController
         'mgSummary1',
         'mgSummary2',
         'idPractitioner',
+        // Modification (UC4) : empreinte des valeurs affichées (concurrence optimiste).
+        'version',
     ];
 
     public function __construct(private EvaluationService $evaluationService)
@@ -96,6 +101,114 @@ final class EvaluationController
         $this->redirect(sprintf('/sejour?id=%d&evaluation=%s#titre-evaluations', $idEpisodeOfCare, $id));
     }
 
+    /** GET /evaluations/edit?id=… : formulaire pré-rempli (UC4). 400 identifiant invalide, 404 inexistante. */
+    public function editForm(): void
+    {
+        $id = self::requestedEvaluation($_GET['id'] ?? null);
+        if ($id === null) {
+            View::error(400, 'Identifiant d\'évaluation manquant ou invalide.');
+            return;
+        }
+        $form = $this->evaluationService->editForm($id);
+        if ($form === null) {
+            View::error(404, sprintf(
+                'Aucune évaluation classique active ne porte l\'identifiant « %s » : elle n\'existe pas ou a été '
+                . 'supprimée.',
+                $id
+            ));
+            return;
+        }
+
+        $this->showForm($form, [], '');
+    }
+
+    /**
+     * POST /evaluations/update?id=… : mêmes champs que create(), plus « version ». Succès : retour au dossier,
+     * évaluation dépliée, avec le nombre de champs modifiés. Refus : 403, 404, 409 (conflit, {conflict: true}),
+     * 422.
+     */
+    public function update(): void
+    {
+        $id = self::requestedEvaluation($_GET['id'] ?? null);
+        if ($id === null) {
+            View::error(400, 'Identifiant d\'évaluation manquant ou invalide.');
+            return;
+        }
+        if (!$this->checkCsrf()) {
+            return;
+        }
+
+        $input = self::readInput($_POST);
+        try {
+            $result = $this->evaluationService->updateStandard($id, $input);
+        } catch (EvaluationRejected $e) {
+            $this->respondWithEditErrors($id, $e, $input);
+            return;
+        }
+
+        $this->redirect(sprintf(
+            '/sejour?id=%d&evaluation=%s&modifications=%d#evaluation-%s',
+            $result['idEpisodeOfCare'],
+            $id,
+            $result['changes'],
+            $id
+        ));
+    }
+
+    /**
+     * POST /evaluations/delete : id, idPractitioner et password (authentification factice), reason (facultatif),
+     * csrf. Suppression logique (UC5) : JSON {ok: true, id, idEpisodeOfCare, message} pour
+     * evaluation-delete.js, qui retire la carte de l'historique ; sans JavaScript, redirection 303 vers le
+     * dossier avec le message. Refus : 403 jeton ou praticien, 404 évaluation inexistante ou déjà supprimée,
+     * 422 médecin ou mot de passe manquant.
+     */
+    public function delete(): void
+    {
+        if (!$this->checkCsrf()) {
+            return;
+        }
+        $id = self::requestedEvaluation($_POST['id'] ?? null);
+        if ($id === null) {
+            $this->respondWithDeleteError(new EvaluationRejected(
+                [EvaluationService::FORM_ERROR => 'Identifiant d\'évaluation manquant ou invalide.'],
+                EvaluationRejected::NOT_FOUND
+            ));
+            return;
+        }
+
+        $input = [
+            'idPractitioner' => self::text($_POST['idPractitioner'] ?? null),
+            'password' => is_string($_POST['password'] ?? null) ? $_POST['password'] : '',
+            'reason' => self::text($_POST['reason'] ?? null),
+        ];
+        try {
+            $result = $this->evaluationService->softDelete($id, $input);
+        } catch (EvaluationRejected $e) {
+            $this->respondWithDeleteError($e);
+            return;
+        }
+
+        $message = sprintf(
+            'Évaluation du %s supprimée de l\'historique. Elle reste conservée et tracée (RG10).',
+            $result['effectiveDateTime']
+        );
+        if ($this->expectsJson()) {
+            $this->respondJson(200, [
+                'ok' => true,
+                'id' => $id,
+                'idEpisodeOfCare' => $result['idEpisodeOfCare'],
+                'message' => $message,
+            ]);
+            return;
+        }
+        $destination = sprintf(
+            '/sejour?id=%d&evaluationRemoved=%s#titre-evaluations',
+            $result['idEpisodeOfCare'],
+            $id
+        );
+        header('Location: ' . $destination, true, 303);
+    }
+
     /**
      * Saisie envoyée par le formulaire : seuls les champs attendus sont gardés, une valeur non textuelle compte
      * comme vide. Le mot de passe est lu tel quel (jamais réaffiché ni tracé).
@@ -137,6 +250,53 @@ final class EvaluationController
         }
 
         return (int) $value;
+    }
+
+    /** Identifiant d'évaluation (VARCHAR(20) numérique) ; null s'il manque ou est mal formé. */
+    private static function requestedEvaluation(mixed $value): ?string
+    {
+        return is_string($value) && preg_match('/^[1-9][0-9]{0,19}$/', $value) === 1 ? $value : null;
+    }
+
+    /**
+     * Refus d'une modification : JSON pour form.js (409 avec conflict: true). Sans JavaScript : formulaire
+     * réaffiché avec la saisie et le message (422 ou 409, en gardant la version envoyée pour ne pas masquer le
+     * conflit), ou page d'erreur (403, 404).
+     *
+     * @param array<string, mixed> $input
+     */
+    private function respondWithEditErrors(string $id, EvaluationRejected $e, array $input): void
+    {
+        $conflict = $e->status === EvaluationRejected::CONFLICT;
+        if ($this->expectsJson()) {
+            $this->respondJson($e->status, ['ok' => false, 'conflict' => $conflict, 'errors' => $e->errors]);
+            return;
+        }
+        $redisplay = $e->status === EvaluationRejected::INVALID || $conflict;
+        $form = $redisplay ? $this->evaluationService->editForm($id) : null;
+        if ($form === null) {
+            View::error($e->status, $e->getMessage());
+            return;
+        }
+
+        http_response_code($e->status);
+        $input['password'] = '';
+        $form['values'] = $input;
+        $form['evaluation']['version'] = (string) ($input['version'] ?? '');
+        $errors = $e->errors;
+        $formError = $errors[EvaluationService::FORM_ERROR] ?? '';
+        unset($errors[EvaluationService::FORM_ERROR]);
+        $this->showForm($form + ['conflict' => $conflict], $errors, $formError);
+    }
+
+    /** Refus d'une suppression : JSON pour evaluation-delete.js ; sans JavaScript, page d'erreur. */
+    private function respondWithDeleteError(EvaluationRejected $e): void
+    {
+        if ($this->expectsJson()) {
+            $this->respondJson($e->status, ['ok' => false, 'errors' => $e->errors]);
+            return;
+        }
+        View::error($e->status, $e->getMessage());
     }
 
     /** Jeton CSRF du formulaire (champ « csrf ») ; sinon 403 (JSON pour form.js) et false. */
@@ -192,7 +352,8 @@ final class EvaluationController
             self::FORM_VIEW,
             $form + ['errors' => $errors, 'formError' => $formError, 'csrfToken' => Csrf::token()],
             sprintf(
-                'AURA - Nouvelle évaluation - %s %s, séjour %s',
+                'AURA - %s - %s %s, séjour %s',
+                ($form['evaluation'] ?? null) === null ? 'Nouvelle évaluation' : 'Modifier l\'évaluation',
                 $form['banner']['lastName'],
                 $form['banner']['firstName'],
                 $form['banner']['episodeNumber']

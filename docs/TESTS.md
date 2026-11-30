@@ -1,6 +1,6 @@
 # Tests
 
-AURA a une suite de tests volontairement courte : 300 tests PHPUnit 10, chacun lié à une règle de gestion, à la
+AURA a une suite de tests volontairement courte : 323 tests PHPUnit 10, chacun lié à une règle de gestion, à la
 sécurité du patient ou à un défaut réel déjà rencontré. Un test qui ne vérifie qu'un getter, un constructeur ou le
 balisage au caractère près n'a pas sa place ici : il casse à chaque retouche sans rien protéger.
 
@@ -18,20 +18,20 @@ Chaque règle est testée au niveau le plus bas qui suffit à la prouver.
 | Sur la vraie base | `tests/Dao/*`, `tests/Service/*IntegrationTest.php` | SQL des DAO, contraintes de `schema.sql`, transactions, enchaînements service + DAO | un simulacre ne voit ni une colonne renommée ni une contrainte qui bloque (cas réel : la PR #52 a corrigé deux DAO cassés par un renommage) |
 | HTTP de bout en bout | `tests/Http` | parcours réels : session, jeton CSRF, POST, redirections, codes 400/404 | vérifie le câblage de `public/index.php`, que les autres niveaux ne voient pas |
 
-Répartition (300 tests) :
+Répartition (323 tests) :
 
 | Dossier | Tests | Dont sur base |
 | --- | --- | --- |
 | `tests/Core` | 9 | 0 |
 | `tests/Controller` | 10 | 0 |
 | `tests/Domain` | 11 | 0 |
-| `tests/Dao` | 69 | 69 |
-| `tests/Service` | 174 | 38 |
+| `tests/Dao` | 72 | 72 |
+| `tests/Service` | 183 | 38 |
 | `tests/View` | 5 | 0 |
-| `tests/Http` | 22 | 22 |
+| `tests/Http` | 33 | 33 |
 
-Les deux suites de `phpunit.xml.dist` : `aura` (tout sauf `tests/Http`, 278 tests) et `http` (`tests/Http`,
-22 tests).
+Les deux suites de `phpunit.xml.dist` : `aura` (tout sauf `tests/Http`, 290 tests) et `http` (`tests/Http`,
+33 tests).
 
 ### Écrire un test
 
@@ -102,7 +102,7 @@ second crée des soins à partir du jour courant.
 
 ```bash
 export DB_HOST=127.0.0.1 DB_PORT=3306 DB_NAME=aura_test DB_USER=aura_ci DB_PASSWORD=aura_ci
-composer test            # les deux suites : « OK (300 tests, … assertions) »
+composer test            # les deux suites : « OK (323 tests, … assertions) »
 composer test:fast       # suite « aura » seulement (278 tests)
 composer test:http       # suite « http » seulement (22 tests, base requise)
 composer test:coverage   # couverture texte, et HTML dans build/coverage (extension pcov requise)
@@ -133,7 +133,7 @@ avec le code 0.
 
 Un test sauté n'a rien vérifié. Une suite verte avec des sautés prouve les règles pures, pas les DAO, les
 contraintes de la base ni les parcours HTTP. Avant de pousser, lancez la suite avec la base (ou laissez le CI le
-faire) : elle doit afficher « OK (300 tests, … assertions) », sans aucun saut.
+faire) : elle doit afficher « OK (323 tests, … assertions) », sans aucun saut.
 
 Les tests HTTP peuvent aussi être sautés avec le message « Base ouverte « … » » : la base réellement ouverte n'est
 pas une base de test (souvent un `config/config.php` aux valeurs écrites en dur, qui ignore `DB_*`). Pour voir le motif de chaque
@@ -199,6 +199,9 @@ Autres garanties essentielles :
 | Édition en ligne : authentification factice exigée, séjour affiché seulement | `RecordControllerTest`, `RecordEditServiceTest`, `RecordSectionIntegrationTest::testPartNeedsTheFactitiousAuthenticationOfADoctor`, `WorkflowsHttpTest::testInlineEditNeedsFactitiousDoctorAuthenticationAndTracesTheDoctor` |
 | Évaluations patient (modèle v2) : évaluation enregistrée avec ses fiches, son bilan de déchocage et ses compléments JSON, bilan refusé sur une évaluation classique, un seul bilan de déchocage actif par séjour (`shockRoomKey`), une fiche active par système, un diagnostic actif par pathologie, statuts clinique et de vérification, Glasgow 3 à 15, ISS 0 à 75, IGS II ≥ 0, lignes retirées (`removedAt`) conservées mais plus lues, ordonnance reliée à son évaluation | `EvaluationDaoTest`, `SchemaConstraintsTest` (cas « Évaluation », « Fiche de suivi », « Déchocage », « Diagnostic »), `ClinicalImpressionTest` (listes et bornes de `ClinicalScales`) |
 | UC1, créer une évaluation classique (sprint 2, champs de l'écran du service) : champs obligatoires, valeurs hors liste (VS/VC, sédation « Non », pas de liste pour les autres informations), niveau d'agression hors bornes, DER calculée (Harris et Benedict × facteur), compléments JSON, évaluation vide, séjour inexistant ou clos (404), praticien non habilité (403), CSRF (403), erreurs par champ en JSON (422) sans rien écrire, fiches renseignées seulement, trace AuditEvent au nom du médecin, affichage dans le dossier | `EvaluationServiceTest` (pur), `EvaluationIntegrationTest`, `EvaluationHttpTest` |
+| UC3, historique du séjour : tri par heure clinique décroissante, évaluations supprimées masquées, fiches chargées en une requête, état vide avec raccourci, 404 séjour inexistant, lecture seule pour un soignant (modifier et supprimer refusés en 403) | `EvaluationDaoTest`, `EvaluationHistoryHttpTest` |
+| UC4, modifier une évaluation : formulaire pré-rempli avec l'empreinte de version, champs obligatoires mis en évidence, suivi des modifications affiché dans le dossier (auteur, date, ancienne et nouvelle valeur en libellés, enregistrements regroupés), une trace AuditEvent exacte par champ modifié (oldValue → newValue), fiche vidée retirée et fiche ajoutée, DER recalculée si le facteur change, conflit de concurrence optimiste (409, rien n'est écrit, clause optimiste des UPDATE), aucune modification ou saisie invalide (422), CSRF ou soignant (403) | `EvaluationServiceTest` (pur), `EvaluationDaoTest`, `EvaluationUpdateTest` |
+| UC5, supprimer logiquement une évaluation : `removedAt` sur l'évaluation et ses fiches, lignes conservées, aucun `DELETE` SQL dans le code des évaluations, trace d'annulation avec motif, retrait de l'historique, 403 (CSRF, soignant), 404 (inexistante, déjà supprimée), 422 (médecin ou mot de passe manquant), retour sans JavaScript (303) | `EvaluationServiceTest` (pur), `EvaluationDaoTest`, `EvaluationSoftDeleteTest` |
 | Ligne arrêtée | `CarePlanDaoTest::testStoppingALineCancelsItsFutureScheduledCareOnly`, `AppointmentIntegrationTest::testStoppedLineAcceptsOnlyCareDoneBeforeTheStop`, `AgendaServiceTest`, `WorkflowsHttpTest::testStoppingALineNeedsCsrfAndADoctorPasswordAndCancelsItsFutureCare` |
 | CSRF sur les POST | `CsrfTest`, `RecordControllerTest::testWithoutCsrfTokenNothingIsWritten`, `WorkflowsHttpTest` (admission, soin, équipe, arrêt d'une ligne, décès : refusés sans jeton) |
 | Échappement HTML, UTF-8 invalide | `ViewTest`, `ComponentsRenderTest`, `PagesRenderTest`, `PagesHttpTest` (octet UTF-8 invalide : 400) |

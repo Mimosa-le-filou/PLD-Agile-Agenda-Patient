@@ -6,7 +6,10 @@ use Aura\Domain\ClinicalScales;
 use Aura\Service\EvaluationService;
 
 /**
- * Nouvelle évaluation médicale classique par systèmes (UC1) : champs et libellés de l'écran du service
+ * Nouvelle évaluation médicale classique par systèmes (UC1) ou modification d'une évaluation existante (UC4,
+ * $evaluation renseignée : formulaire pré-rempli, empreinte « version » et valeurs initiales « data-old » pour la
+ * concurrence optimiste, envoi vers POST /evaluations/update ; 409 si un autre praticien a modifié l'évaluation
+ * entre-temps). Champs et libellés de l'écran du service
  * (mail du 24/11/2026, prompt_tache2/mail) — « Examen et évaluation » (données générales calculées, DER),
  * sept systèmes, « Autres informations », « Conclusion ». Bandeau patient collant (RG2), menu du dossier à
  * gauche, sections repliables (<details>, compteur « n sur m renseignés ») et accès aux sections à droite.
@@ -14,8 +17,9 @@ use Aura\Service\EvaluationService;
  * « Confirmer et enregistrer » envoie le formulaire en AJAX (form.js, POST /evaluations/create) : erreurs
  * 422 affichées sous les champs sans perdre la saisie. Sans JavaScript, le bloc d'authentification reste
  * visible en bas du formulaire et l'envoi est un POST classique. Rendue par
- * EvaluationController::newForm() et, sans JavaScript, réaffichée en 422 par create(). Scripts : form.js,
- * form-sections.js, evaluation-form.js (et validation-fr.js, chargé par le gabarit).
+ * EvaluationController::newForm() / editForm() et, sans JavaScript, réaffichée en 422 (ou 409) par create() /
+ * update(). Scripts : form.js, form-sections.js, evaluation-form.js (et validation-fr.js, chargé par le
+ * gabarit). Champs obligatoires marqués d'un astérisque rouge, rappelé en tête du formulaire.
  *
  * @var array<string, mixed> $banner vue-modèle de PatientRecordService::presentBanner()
  * @var array<string, mixed> $episodeOfCare vue-modèle de PatientRecordService::presentEpisodeOfCare()
@@ -28,10 +32,17 @@ use Aura\Service\EvaluationService;
  * @var array<string, string> $errors erreurs par nom de champ, [] par défaut
  * @var string $formError erreur hors champ, '' par défaut
  * @var string $csrfToken jeton CSRF de la session
+ * @var ?array<string, mixed> $evaluation évaluation modifiée (EvaluationService::editForm()) : id, version,
+ *      initialValues, practitioner, effectiveDateTime, recordedAt, restingEnergyExpenditure ; null en création
+ * @var bool $conflict réaffichage après un conflit d'édition (409, sans JavaScript)
  */
 $errors = $errors ?? [];
 $formError = $formError ?? '';
+$evaluation = $evaluation ?? null;
+$conflict = $conflict ?? false;
+$isEdit = $evaluation !== null;
 $recordUrl = '/sejour?id=' . $idEpisodeOfCare;
+$editUrl = $isEdit ? '/evaluations/edit?id=' . $evaluation['id'] : '';
 $value = static fn (string $name): string => is_string($values[$name] ?? null) ? $values[$name] : '';
 $observation = static fn (string $category, string $part): string =>
     is_string($values['observations'][$category][$part] ?? null) ? $values['observations'][$category][$part] : '';
@@ -147,7 +158,13 @@ $sections = [
             $basal === null
                 ? 'Non calculable : poids, taille, sexe ou âge manquant.'
                 : 'DER de base (Harris et Benedict) × niveau d\'agression.',
-            ['data-der-output' => '', 'data-der-basal' => $basal === null ? '' : (string) round($basal, 1)]
+            [
+                'data-der-output' => '',
+                'data-der-basal' => $basal === null ? '' : (string) round($basal, 1),
+                // Modification : DER enregistrée, conservée tant que le niveau d'agression ne change pas.
+                'data-der-saved' => (string) ($evaluation['restingEnergyExpenditure'] ?? ''),
+                'data-der-saved-factor' => (string) ($evaluation['initialValues']['aggressionFactor'] ?? ''),
+            ]
         ),
         $display('Précautions', $episodeOfCare['precautions'] ?? null),
         $headerField('researchProtocols', 'text', ['attributes' => [
@@ -201,6 +218,8 @@ foreach ($sections as $i => $section) {
     $sections[$i]['filled'] = $filled;
     $sections[$i]['total'] = count($fields);
     $sections[$i]['open'] = $i === 0 || $filled > 0 || $failing !== [];
+    // Section qui contient un champ obligatoire : signalée dès son titre, même repliée (retour PO).
+    $sections[$i]['required'] = array_filter($fields, static fn (array $f): bool => !empty($f['required'])) !== [];
 }
 ?>
 <?= View::render('components/patient_banner', ['banner' => $banner]) ?>
@@ -208,7 +227,7 @@ foreach ($sections as $i => $section) {
     ['label' => 'Patients', 'href' => '/patients'],
     ['label' => 'Séjour n° ' . $banner['episodeNumber'], 'href' => $recordUrl],
     ['label' => 'Évaluations et suivi', 'href' => $recordUrl . '#titre-evaluations'],
-    ['label' => 'Nouvelle évaluation'],
+    ['label' => $isEdit ? 'Modifier l\'évaluation du ' . $evaluation['effectiveDateTime'] : 'Nouvelle évaluation'],
 ]]) ?>
 
 <div class="record-layout">
@@ -230,21 +249,80 @@ foreach ($sections as $i => $section) {
 
 <section class="evaluation-form">
     <div class="page-header">
-        <h1 class="form-title">Nouvelle évaluation médicale</h1>
-        <p class="page-subtitle">Évaluation classique · observations structurées par systèmes</p>
+        <?php if ($isEdit) : ?>
+            <h1 class="form-title">Modifier l'évaluation médicale</h1>
+            <p class="page-subtitle">Évaluation classique du <?= View::e($evaluation['effectiveDateTime']) ?>
+                par <?= View::e($evaluation['practitioner']) ?><?= $evaluation['recordedAt'] !== null
+                    ? ', saisie le ' . View::e($evaluation['recordedAt'])
+                    : '' ?></p>
+        <?php else : ?>
+            <h1 class="form-title">Nouvelle évaluation médicale</h1>
+            <p class="page-subtitle">Évaluation classique · observations structurées par systèmes</p>
+        <?php endif; ?>
+    </div>
+
+    <?php if ($isEdit) : ?>
+        <p class="evaluation-form__edit-notice">
+            <?= View::render('components/icon', ['name' => 'info']) ?>
+            Corrigez une saisie ou ajoutez un résultat parvenu tardivement. Chaque champ modifié est tracé (ancienne
+            et nouvelle valeur) au nom du médecin qui valide. Si un autre praticien modifie l'évaluation pendant
+            votre saisie, l'enregistrement est refusé et vous serez invité à recharger les données à jour.
+        </p>
+    <?php endif; ?>
+    <?php /* Conflit d'édition (409) réaffiché sans JavaScript ; avec, evaluation-form.js montre ce bloc. */ ?>
+    <div class="evaluation-conflict" role="alert" data-evaluation-conflict<?= $conflict ? '' : ' hidden' ?>>
+        <p><strong>Conflit de modification.</strong> <?= View::e(EvaluationService::CONFLICT_MESSAGE) ?></p>
+        <?php if ($isEdit) : ?>
+            <p><a class="button" href="<?= View::e($editUrl) ?>">Recharger les données à jour</a></p>
+        <?php endif; ?>
+    </div>
+    <?php /* Récapitulatif des erreurs 422 (rempli par evaluation-form.js) : un lien par champ à corriger. */ ?>
+    <div class="evaluation-errors" role="alert" tabindex="-1" data-evaluation-errors hidden></div>
+    <?php /* Règles de saisie rappelées avant le formulaire (retour PO : « faire ressortir ce qui est
+             obligatoire ») : champs obligatoires, et règle « au moins un élément clinique ». */ ?>
+    <div class="evaluation-form__required" id="evaluation-required-rules">
+        <p class="evaluation-form__required-title">
+            <?= View::render('components/icon', ['name' => 'circle-alert']) ?>
+            Avant d'enregistrer
+        </p>
+        <ul>
+            <li><strong>Obligatoire</strong> : la <strong>date et l'heure de l'évaluation</strong> (section 01),
+                puis, dans la fenêtre de validation, le <strong>médecin</strong> et son <strong>mot de
+                passe</strong>. Ces champs sont marqués <span class="req">*</span>
+                <span class="req-badge">Obligatoire</span>.</li>
+            <li><strong>Au moins un élément clinique</strong> : évaluation générale, un système,
+                l'échocardiographie ou un champ de la conclusion. Tous les autres champs sont facultatifs.</li>
+        </ul>
     </div>
 
     <form id="evaluation-form" class="evaluation-form__form" method="post" data-ajax data-evaluation-form
-          action="/evaluations/create?idEpisodeOfCare=<?= View::e($idEpisodeOfCare) ?>">
+          action="<?= $isEdit
+              ? '/evaluations/update?id=' . View::e($evaluation['id'])
+              : '/evaluations/create?idEpisodeOfCare=' . View::e($idEpisodeOfCare) ?>"
+        <?php if ($isEdit) : ?>
+          data-old="<?= View::e(json_encode(
+              $evaluation['initialValues'],
+              JSON_UNESCAPED_UNICODE | JSON_FORCE_OBJECT
+          )) ?>"
+          data-reload-url="<?= View::e($editUrl) ?>"
+        <?php endif; ?>>
         <input type="hidden" name="csrf" value="<?= View::e($csrfToken) ?>">
+        <?php if ($isEdit) : ?>
+            <?php /* Empreinte des valeurs affichées : comparée par le serveur à l'enregistrement (409). */ ?>
+            <input type="hidden" name="version" value="<?= View::e($evaluation['version']) ?>">
+        <?php endif; ?>
 
         <?php foreach ($sections as $number => $section) : ?>
             <details class="form-section evaluation-section" id="section-<?= View::e($section['id']) ?>"
+                     data-section-title="<?= View::e(sprintf('%02d %s', $number + 1, $section['title'])) ?>"
                      data-form-section<?= $section['open'] ? ' open' : '' ?>>
                 <summary>
                     <span class="form-section__title">
                         <span class="evaluation-section__number"><?= sprintf('%02d', $number + 1) ?></span>
                         <?= View::e($section['title']) ?>
+                        <?php if ($section['required']) : ?>
+                            <span class="req-badge">Contient un champ obligatoire</span>
+                        <?php endif; ?>
                     </span>
                     <span class="form-section__count" data-section-count
                           data-total="<?= View::e($section['total']) ?>">
@@ -287,7 +365,9 @@ foreach ($sections as $i => $section) {
                  avec, evaluation-form.js le place dans une fenêtre modale ouverte par « Valider
                  l'évaluation ». */ ?>
         <fieldset class="evaluation-auth" id="evaluation-auth" data-evaluation-auth>
-            <legend class="evaluation-auth__title" id="evaluation-auth-title">Enregistrer l'évaluation</legend>
+            <legend class="evaluation-auth__title" id="evaluation-auth-title"><?= $isEdit
+                ? 'Enregistrer les modifications'
+                : 'Enregistrer l\'évaluation' ?></legend>
             <p class="evaluation-auth__summary">Vérifiez le patient et identifiez le praticien responsable.</p>
             <p class="evaluation-auth__patient">
                 <strong><?= View::e($banner['lastName'] . ' ' . $banner['firstName']) ?></strong>
@@ -295,6 +375,9 @@ foreach ($sections as $i => $section) {
                 Évaluation classique · <span data-evaluation-date><?= View::e(
                     EvaluationService::parseDateTime($value('effectiveDateTime'))?->format('d/m/Y à H:i') ?? ''
                 ) ?></span>
+                <?php if ($isEdit) : ?>
+                    <br><span data-evaluation-changes>Modification de l'évaluation existante</span>
+                <?php endif; ?>
             </p>
             <?= View::render('components/field', ['field' => [
                 'name' => 'idPractitioner', 'id' => 'evaluation-practitioner', 'label' => 'Praticien',
@@ -308,8 +391,9 @@ foreach ($sections as $i => $section) {
             ]]) ?>
             <p class="auth-dialog__notice">
                 <?= View::render('components/icon', ['name' => 'info']) ?>
-                Authentification de démonstration : le mot de passe n'est pas vérifié. L'enregistrement conserve
-                la date de saisie et trace l'action au nom du médecin.
+                Authentification de démonstration : le mot de passe n'est pas vérifié. <?= $isEdit
+                    ? 'Chaque champ modifié est tracé (ancienne et nouvelle valeur) au nom du médecin.'
+                    : 'L\'enregistrement conserve la date de saisie et trace l\'action au nom du médecin.' ?>
             </p>
             <div class="auth-dialog__actions" data-evaluation-auth-actions hidden>
                 <button type="button" class="button button--secondary" data-auth-cancel>Revenir à la saisie</button>
@@ -321,7 +405,9 @@ foreach ($sections as $i => $section) {
             <a class="button button--secondary"
                href="<?= View::e($recordUrl) ?>#titre-evaluations">Retour au dossier</a>
             <span class="evaluation-form__hint">Validation médicale requise</span>
-            <button type="submit" data-evaluation-validate>Valider l'évaluation</button>
+            <button type="submit" data-evaluation-validate><?= $isEdit
+                ? 'Valider les modifications'
+                : 'Valider l\'évaluation' ?></button>
             <?php if ($formError !== '') : ?>
                 <p class="form-error" role="alert"><?= View::e($formError) ?></p>
             <?php endif; ?>
@@ -330,7 +416,9 @@ foreach ($sections as $i => $section) {
 </section>
 
 <aside class="record-aside evaluation-toc" aria-labelledby="evaluation-toc-title">
-    <h2 class="record-subtitle" id="evaluation-toc-title">Évaluation classique</h2>
+    <h2 class="record-subtitle" id="evaluation-toc-title"><?= $isEdit
+        ? 'Modification'
+        : 'Évaluation classique' ?></h2>
     <p class="evaluation-toc__help">Accès aux sections</p>
     <ol class="evaluation-toc__list">
         <?php foreach ($sections as $section) : ?>

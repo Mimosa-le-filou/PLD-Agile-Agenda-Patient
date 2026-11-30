@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Aura\Dao;
 
 use Aura\Domain\ClinicalImpression;
+use Aura\Domain\ClinicalObservation;
 use DateTimeImmutable;
 use LogicException;
 use PDO;
@@ -14,8 +15,9 @@ use PDO;
  * évaluation est lue avec ses fiches de suivi actives (ClinicalObservationDao) et, pour une fiche de déchocage,
  * son bilan (ShockRoomAssessmentDao) ; elle est enregistrée avec eux dans une seule transaction.
  *
- * Seules les évaluations actives (removedAt IS NULL) sont lues ; retirer une évaluation garde sa ligne, ses fiches
- * et son bilan (RG10).
+ * Seules les évaluations actives (removedAt IS NULL) sont lues ; retirer une évaluation (softDelete()) garde sa
+ * ligne, ses fiches et son bilan (RG10) : aucune requête DELETE. La modification (update()) accepte l'état attendu
+ * pour la concurrence optimiste (UC4).
  *
  * Ids VARCHAR(20) sans AUTO_INCREMENT, calculés par nextId() (MAX + 1, FOR UPDATE) dans la transaction d'écriture.
  */
@@ -51,12 +53,32 @@ class ClinicalImpressionDao
     }
 
     /**
-     * Évaluations actives d'un séjour, de la plus récente à la plus ancienne, avec leurs fiches et leur bilan.
-     * Les évaluations des autres séjours du patient sont exclues.
+     * Évaluation active verrouillée jusqu'à la fin de la transaction en cours (SELECT … FOR UPDATE), avec ses
+     * fiches : lecture de référence de la concurrence optimiste (UC4) et de la suppression logique (UC5). null si
+     * elle n'existe pas ou a été retirée. À appeler dans une transaction (Transaction::run()).
+     */
+    public function findForUpdate(string $idClinicalImpression): ?ClinicalImpression
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT ' . self::COLUMNS . ' FROM ClinicalImpression
+             WHERE idClinicalImpression = :id AND removedAt IS NULL
+             FOR UPDATE'
+        );
+        $stmt->execute(['id' => $idClinicalImpression]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        return $row === false ? null : $this->map($row);
+    }
+
+    /**
+     * Historique d'un séjour (UC3) : évaluations actives (removedAt IS NULL), de la plus récente à la plus
+     * ancienne (effectiveDateTime DESC), avec leurs fiches actives chargées en une seule requête
+     * (ClinicalObservationDao::findByClinicalImpressions()) et leur bilan. Les évaluations des autres séjours du
+     * patient sont exclues.
      *
      * @return ClinicalImpression[]
      */
-    public function findByEpisodeOfCare(int $idEpisodeOfCare): array
+    public function findActiveByEpisodeOfCare(int|string $idEpisodeOfCare): array
     {
         $stmt = $this->pdo->prepare(
             'SELECT ' . self::COLUMNS . ' FROM ClinicalImpression
@@ -64,8 +86,15 @@ class ClinicalImpressionDao
              ORDER BY effectiveDateTime DESC, CAST(idClinicalImpression AS UNSIGNED) DESC'
         );
         $stmt->execute(['idEpisodeOfCare' => (string) $idEpisodeOfCare]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $observations = $this->observations->findByClinicalImpressions(
+            array_map(static fn (array $r): string => (string) $r['idClinicalImpression'], $rows)
+        );
 
-        return array_map(fn(array $r) => $this->map($r), $stmt->fetchAll(PDO::FETCH_ASSOC));
+        return array_map(
+            fn (array $r) => $this->map($r, $observations[(string) $r['idClinicalImpression']] ?? []),
+            $rows
+        );
     }
 
     /**
@@ -115,19 +144,23 @@ class ClinicalImpressionDao
     /**
      * Met à jour l'en-tête d'une évaluation active : heure clinique, évaluation générale, DER, protocoles,
      * synthèse, propositions, orientation et compléments (details). Le séjour, le médecin et le type ne changent
-     * pas ; les fiches et le bilan ont leurs
-     * propres méthodes (ClinicalObservationDao, ShockRoomAssessmentDao). Renvoie false si l'évaluation
-     * n'existe pas ou a été retirée.
+     * pas ; les fiches et le bilan ont leurs propres méthodes (ClinicalObservationDao, ShockRoomAssessmentDao).
+     * Renvoie false si l'évaluation n'existe pas ou a été retirée.
+     *
+     * Concurrence optimiste (UC4) : avec $expected (l'évaluation telle qu'affichée au médecin), l'UPDATE porte la
+     * clause « colonnes modifiables encore égales à celles de $expected » ; si un autre praticien a modifié
+     * l'en-tête entre-temps, rien n'est écrit et la méthode renvoie false.
      *
      * @throws LogicException si l'évaluation n'a pas d'identifiant
      */
-    public function update(ClinicalImpression $impression): bool
+    public function update(ClinicalImpression $impression, ?ClinicalImpression $expected = null): bool
     {
         $id = $impression->getIdClinicalImpression();
         if ($id === null) {
             throw new LogicException('ClinicalImpressionDao::update() requiert une évaluation enregistrée.');
         }
 
+        $guard = $expected === null ? [] : $this->editableValues($expected);
         $stmt = $this->pdo->prepare(
             'UPDATE ClinicalImpression
              SET effectiveDateTime = :effectiveDateTime, description = :description,
@@ -135,28 +168,67 @@ class ClinicalImpressionDao
                  researchProtocols = :researchProtocols, summary = :summary,
                  paraclinicalProposal = :paraclinicalProposal, therapeuticProposal = :therapeuticProposal,
                  orientation = :orientation, details = :details
-             WHERE idClinicalImpression = :id AND removedAt IS NULL'
+             WHERE idClinicalImpression = :id AND removedAt IS NULL' . self::sameValuesClause('old_', $guard)
         );
-        $stmt->execute(['id' => $id] + $this->editableValues($impression));
+        $values = $this->editableValues($impression);
+        $stmt->execute($values + ['id' => $id] + self::prefixed('old_', $guard));
 
-        // MariaDB ne compte pas une ligne réécrite à l'identique : on vérifie alors qu'elle existe.
-        return $stmt->rowCount() === 1 || $this->isActive($id);
+        // MariaDB ne compte pas une ligne réécrite à l'identique : on vérifie alors qu'elle porte déjà les
+        // nouvelles valeurs (sinon elle a été retirée ou modifiée entre-temps).
+        return $stmt->rowCount() === 1 || $this->hasValues($id, $values);
     }
 
     /**
-     * Retire une évaluation (suppression logique, horloge de la base comme Patient.removedAt) : elle, ses fiches
-     * et son bilan disparaissent des lectures mais restent en base. Renvoie false si elle n'existe pas ou est
-     * déjà retirée.
+     * Suppression logique (UC5, RG10) : removedAt = maintenant (horloge de la base) sur l'évaluation et sur ses
+     * fiches actives, dans une transaction ; aucune requête DELETE. L'évaluation, ses fiches et son bilan
+     * disparaissent des lectures mais restent en base ; pour un bilan de déchocage, la colonne générée
+     * shockRoomKey libère la place (un nouveau bilan peut être saisi). Renvoie false si l'évaluation n'existe
+     * pas ou est déjà retirée (rien n'est écrit).
      */
-    public function markRemoved(string $idClinicalImpression): bool
+    public function softDelete(string $idClinicalImpression): bool
     {
-        $stmt = $this->pdo->prepare(
-            'UPDATE ClinicalImpression SET removedAt = CURRENT_TIMESTAMP
-             WHERE idClinicalImpression = :id AND removedAt IS NULL'
-        );
-        $stmt->execute(['id' => $idClinicalImpression]);
+        return (new Transaction($this->pdo))->run(function () use ($idClinicalImpression): bool {
+            $stmt = $this->pdo->prepare(
+                'UPDATE ClinicalImpression SET removedAt = CURRENT_TIMESTAMP
+                 WHERE idClinicalImpression = :id AND removedAt IS NULL'
+            );
+            $stmt->execute(['id' => $idClinicalImpression]);
+            if ($stmt->rowCount() !== 1) {
+                return false;
+            }
+            $this->observations->softDeleteByClinicalImpression($idClinicalImpression);
 
-        return $stmt->rowCount() === 1;
+            return true;
+        });
+    }
+
+    /**
+     * Ajoute une fiche à une évaluation existante (UC4 : système renseigné lors d'une modification). L'évaluation
+     * est la racine de l'agrégat : le service passe par elle pour ses fiches (ClinicalObservationDao::insert()).
+     */
+    public function insertObservation(ClinicalObservation $observation, string $idClinicalImpression): string
+    {
+        return $this->observations->insert($observation, $idClinicalImpression);
+    }
+
+    /**
+     * Modifie une fiche avec concurrence optimiste (ClinicalObservationDao::update()) : false si elle a été
+     * retirée ou modifiée depuis $expected.
+     */
+    public function updateObservation(ClinicalObservation $observation, ClinicalObservation $expected): bool
+    {
+        return $this->observations->update($observation, $expected);
+    }
+
+    /**
+     * Retire une fiche vidée lors d'une modification (ClinicalObservationDao::softDelete()) : false si elle a
+     * été retirée ou modifiée depuis $expected.
+     */
+    public function softDeleteObservation(ClinicalObservation $expected): bool
+    {
+        $id = $expected->getIdClinicalObservation();
+
+        return $id !== null && $this->observations->softDelete($id, $expected);
     }
 
     /**
@@ -183,14 +255,57 @@ class ClinicalImpressionDao
         ];
     }
 
-    private function isActive(string $idClinicalImpression): bool
+    /**
+     * L'évaluation active porte-t-elle exactement ces valeurs (colonnes de editableValues()) ?
+     *
+     * @param array<string, scalar|null> $values
+     */
+    private function hasValues(string $idClinicalImpression, array $values): bool
     {
         $stmt = $this->pdo->prepare(
             'SELECT 1 FROM ClinicalImpression WHERE idClinicalImpression = :id AND removedAt IS NULL'
+            . self::sameValuesClause('v_', $values)
         );
-        $stmt->execute(['id' => $idClinicalImpression]);
+        $stmt->execute(['id' => $idClinicalImpression] + self::prefixed('v_', $values));
 
         return $stmt->fetchColumn() !== false;
+    }
+
+    /**
+     * « AND colonne <=> :prefixe_colonne … » pour chaque colonne de $values (comparaison sûre vis-à-vis de NULL).
+     * details est une colonne JSON : comparée par JSON_EQUALS (même document, quelle que soit sa mise en forme).
+     * Les noms de colonnes viennent de editableValues(), jamais de la requête.
+     *
+     * @param array<string, scalar|null> $values colonnes => valeurs (non préfixées)
+     */
+    private static function sameValuesClause(string $prefix, array $values): string
+    {
+        $clause = '';
+        foreach ($values as $column => $value) {
+            if ($column === 'details') {
+                $clause .= $value === null
+                    ? sprintf(' AND (details IS NULL AND :%sdetails IS NULL)', $prefix)
+                    : sprintf(' AND JSON_EQUALS(details, :%sdetails) = 1', $prefix);
+                continue;
+            }
+            $clause .= sprintf(' AND %s <=> :%s%s', $column, $prefix, $column);
+        }
+
+        return $clause;
+    }
+
+    /**
+     * @param array<string, scalar|null> $values
+     * @return array<string, scalar|null>
+     */
+    private static function prefixed(string $prefix, array $values): array
+    {
+        $result = [];
+        foreach ($values as $column => $value) {
+            $result[$prefix . $column] = $value;
+        }
+
+        return $result;
     }
 
     /**
@@ -223,8 +338,11 @@ class ClinicalImpressionDao
         );
     }
 
-    /** @param array<string, ?string> $r ligne aux colonnes de COLUMNS */
-    private function map(array $r): ClinicalImpression
+    /**
+     * @param array<string, ?string> $r ligne aux colonnes de COLUMNS
+     * @param ClinicalObservation[]|null $observations fiches déjà chargées (historique) ; null : lues ici
+     */
+    private function map(array $r, ?array $observations = null): ClinicalImpression
     {
         $id = (string) $r['idClinicalImpression'];
 
@@ -247,7 +365,7 @@ class ClinicalImpressionDao
             details: self::decodeDetails($r['details']),
             recordedAt: new DateTimeImmutable((string) $r['recordedAt']),
             removedAt: $r['removedAt'] !== null ? new DateTimeImmutable($r['removedAt']) : null,
-            observations: $this->observations->findByClinicalImpression($id),
+            observations: $observations ?? $this->observations->findByClinicalImpression($id),
             shockRoomAssessment: $r['kind'] === ClinicalImpression::KIND_SHOCK_ROOM
                 ? $this->shockRoomAssessments->findByClinicalImpression($id)
                 : null

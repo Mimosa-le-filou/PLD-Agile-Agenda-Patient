@@ -5407,3 +5407,354 @@ form.form--columns .form-lead > .form-row {
         grid-column: 1;
     }
 }
+
+/* ---------------------------------------------------------------------------------------------------------
+   Évaluations : modification (UC4) et suppression logique (UC5) — sprint 2, US-03 / US-05 / US-06.
+   --------------------------------------------------------------------------------------------------------- */
+
+.evaluation-card__modified {
+    padding: 2px var(--sp-2);
+    border: 1px solid var(--st-late-line);
+    border-radius: var(--radius);
+    background: var(--st-late-bg);
+    color: var(--st-late-fg);
+    font-size: var(--fs-1);
+    font-weight: 600;
+}
+
+/* Actions médicales d'une évaluation (Modifier, Supprimer) sous son contenu en lecture seule. */
+.evaluation-card__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line);
+}
+
+.evaluation-card__actions-help {
+    margin-right: auto;
+    align-self: center;
+    color: var(--fg-muted);
+    font-size: var(--fs-1);
+}
+
+.evaluation-card__actions .button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+}
+
+.evaluation-delete > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    list-style: none;
+    cursor: pointer;
+}
+
+.evaluation-delete > summary::-webkit-details-marker {
+    display: none;
+}
+
+/* Sans JavaScript, le formulaire se déplie sous la carte ; avec, il est déplacé dans la fenêtre modale. */
+.evaluation-delete[open] {
+    flex-basis: 100%;
+}
+
+.evaluation-delete__form {
+    display: grid;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+    padding: var(--sp-3);
+    border: 1px solid var(--st-alert-line);
+    border-radius: var(--radius-lg);
+    background: var(--bg-raised);
+}
+
+.evaluation-delete-dialog .evaluation-delete__form {
+    margin: 0;
+    padding: var(--sp-4);
+    border: 0;
+}
+
+.evaluation-delete__title {
+    margin: 0;
+    font-size: var(--fs-4);
+}
+
+.evaluation-delete__summary {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.evaluation-delete__warning {
+    display: flex;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--st-alert-line);
+    border-radius: var(--radius);
+    background: var(--st-alert-bg);
+    color: var(--st-alert-fg);
+}
+
+.evaluation-delete__form .auth-dialog__actions {
+    justify-content: space-between;
+}
+
+.record-evaluations__shortcut {
+    margin: var(--sp-2) 0 0;
+    text-align: center;
+}
+
+/* Formulaire en modification : avertissement, conflit 409, récapitulatif des erreurs 422, champs modifiés. */
+.evaluation-form__edit-notice {
+    display: flex;
+    gap: var(--sp-2);
+    margin: 0 0 var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius);
+    background: var(--accent-soft);
+}
+
+/* Règles de saisie rappelées avant le formulaire (retour PO : faire ressortir ce qui est obligatoire). */
+.evaluation-form__required {
+    margin: 0 0 var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--st-late-line);
+    border-left-width: 4px;
+    border-radius: var(--radius);
+    background: var(--st-late-bg);
+    color: var(--fg);
+}
+
+.evaluation-form__required-title {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    margin: 0 0 var(--sp-1);
+    color: var(--st-late-fg);
+    font-weight: 700;
+}
+
+.evaluation-form__required ul {
+    margin: 0;
+    padding-left: var(--sp-4);
+}
+
+/* Badge « Obligatoire » : à côté du libellé d'un champ obligatoire et du titre de sa section. */
+.req-badge,
+.evaluation-form .form-row--required > .req::after,
+.evaluation-delete__form .form-row--required > .req::after,
+.evaluation-auth .form-row--required > .req::after {
+    display: inline-block;
+    margin-left: var(--sp-1);
+    padding: 0 var(--sp-1);
+    border: 1px solid var(--st-alert-line);
+    border-radius: var(--radius);
+    background: var(--st-alert-bg);
+    color: var(--st-alert-fg);
+    font-size: var(--fs-1);
+    font-weight: 600;
+    line-height: 1.5;
+    vertical-align: middle;
+}
+
+.evaluation-form .form-row--required > .req::after,
+.evaluation-delete__form .form-row--required > .req::after,
+.evaluation-auth .form-row--required > .req::after {
+    content: "Obligatoire";
+}
+
+/* Champ obligatoire : liseré rouge à gauche, fond légèrement teinté, tant qu'il est vide. */
+.evaluation-form .form-row--required,
+.evaluation-delete__form .form-row--required,
+.evaluation-auth .form-row--required {
+    margin-left: calc(-1 * var(--sp-2));
+    padding: var(--sp-1) var(--sp-2) var(--sp-1) calc(var(--sp-2) - 3px);
+    border-left: 3px solid var(--st-alert-line);
+    border-radius: 0 var(--radius) var(--radius) 0;
+    background: color-mix(in srgb, var(--st-alert-bg) 45%, transparent);
+}
+
+.evaluation-form .form-row--required:has(:valid:not(:placeholder-shown), select:valid) {
+    border-left-color: var(--st-done-line);
+    background: transparent;
+}
+
+.evaluation-section .req-badge {
+    margin-left: var(--sp-2);
+}
+
+.evaluation-conflict,
+.evaluation-errors {
+    margin: 0 0 var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--st-alert-line);
+    border-left-width: 4px;
+    border-radius: var(--radius);
+    background: var(--st-alert-bg);
+    color: var(--st-alert-fg);
+}
+
+.evaluation-conflict p {
+    margin: 0 0 var(--sp-2);
+}
+
+.evaluation-conflict p:last-child {
+    margin-bottom: 0;
+}
+
+.evaluation-conflict[hidden],
+.evaluation-errors[hidden] {
+    display: none;
+}
+
+.evaluation-errors:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-offset);
+}
+
+.evaluation-errors__title {
+    margin: 0 0 var(--sp-1);
+    font-weight: 700;
+}
+
+.evaluation-errors ul {
+    margin: 0;
+    padding-left: var(--sp-4);
+}
+
+.evaluation-errors a {
+    color: inherit;
+}
+
+/* Champ dont la valeur diffère de la valeur enregistrée (data-old). */
+.evaluation-form .form-row.is-modified {
+    margin-left: calc(-1 * var(--sp-2));
+    padding-left: calc(var(--sp-2) - 3px);
+    border-left: 3px solid var(--st-late-line);
+}
+
+/* Champs obligatoires : astérisque rouge bien visible (retour PO). */
+.evaluation-form .req,
+.evaluation-delete__form .req,
+.evaluation-form__required .req {
+    color: var(--st-alert-fg);
+    font-weight: 700;
+}
+
+/* Suivi des modifications d'une évaluation (retour PO : qui a modifié, et quoi). */
+.evaluation-trail {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--bg-raised);
+}
+
+.evaluation-trail > summary {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-3);
+    color: var(--accent);
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.evaluation-trail > summary:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-offset);
+}
+
+.evaluation-trail__count {
+    color: var(--fg-muted);
+    font-weight: 400;
+}
+
+.evaluation-trail__list {
+    display: grid;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: 0 var(--sp-3) var(--sp-3);
+    list-style: none;
+}
+
+.evaluation-trail__entry {
+    padding: var(--sp-2) var(--sp-3);
+    border-left: 3px solid var(--st-planned-line);
+    border-radius: 0 var(--radius) var(--radius) 0;
+    background: var(--bg-muted);
+}
+
+.evaluation-trail__entry--modification {
+    border-left-color: var(--st-late-line);
+}
+
+.evaluation-trail__entry--removal {
+    border-left-color: var(--st-alert-line);
+}
+
+.evaluation-trail__head,
+.evaluation-trail__detail {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.evaluation-trail__detail {
+    margin-top: var(--sp-1);
+    color: var(--fg-muted);
+    font-size: var(--fs-1);
+}
+
+.evaluation-trail__changes {
+    width: 100%;
+    margin-top: var(--sp-2);
+    border-collapse: collapse;
+    font-size: var(--fs-1);
+    table-layout: fixed;
+}
+
+.evaluation-trail__changes th,
+.evaluation-trail__changes td {
+    padding: var(--sp-1) var(--sp-2);
+    border-top: 1px solid var(--line);
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+}
+
+.evaluation-trail__changes thead th {
+    border-top: 0;
+    color: var(--fg-muted);
+}
+
+.evaluation-trail__old {
+    color: var(--st-alert-fg);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, var(--st-alert-fg) 50%, transparent);
+}
+
+.evaluation-trail__new {
+    color: var(--st-done-fg);
+    font-weight: 600;
+}
+
+@media (max-width: 599px) {
+    .evaluation-trail__changes thead {
+        display: none;
+    }
+
+    .evaluation-trail__changes tr,
+    .evaluation-trail__changes th,
+    .evaluation-trail__changes td {
+        display: block;
+    }
+
+    .evaluation-trail__changes td::before {
+        content: attr(data-label) " : ";
+        color: var(--fg-muted);
+        font-weight: 400;
+    }
+}

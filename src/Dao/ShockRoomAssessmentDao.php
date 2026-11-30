@@ -12,7 +12,7 @@ use PDO;
  * Accès aux bilans de déchocage (table ShockRoomAssessment, figure 3 du cahier des charges, modèle v2) : au plus
  * un par
  * évaluation de type ClinicalImpression::KIND_SHOCK_ROOM (contrainte uq_shockroom_impression). Pas de suppression
- * propre : le bilan suit son évaluation (ClinicalImpressionDao::markRemoved()), et n'est lu que si celle-ci est
+ * propre : le bilan suit son évaluation (ClinicalImpressionDao::softDelete()), et n'est lu que si celle-ci est
  * active.
  *
  * Ids VARCHAR(20) sans AUTO_INCREMENT, calculés par nextId() (MAX + 1, FOR UPDATE) dans la transaction d'écriture.

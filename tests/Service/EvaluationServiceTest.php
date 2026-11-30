@@ -276,6 +276,292 @@ final class EvaluationServiceTest extends TestCase
         );
     }
 
+    public function testToInputReproducesTheSavedEvaluationAndFingerprintDetectsEveryChange(): void
+    {
+        $impression = $this->savedImpression();
+        $input = EvaluationService::toInput($impression);
+
+        self::assertSame('2026-10-14T14:00', $input['effectiveDateTime']);
+        self::assertSame('1,3', $input['aggressionFactor'], 'écrit à la française');
+        self::assertSame('PRA03', $input['initiallyCompletedBy'], 'repris de details');
+        self::assertSame('A', $input['observations']['NEUROLOGICAL']['value']);
+        self::assertSame('', $input['observations']['HEMODYNAMIC']['note'], 'système non renseigné : vide');
+
+        $version = EvaluationService::fingerprint($input);
+        self::assertSame(64, strlen($version), 'SHA-256');
+        self::assertSame(
+            $version,
+            EvaluationService::fingerprint(['aggressionFactor' => '1.30', 'idPractitioner' => 'PRA01'] + $input),
+            '« 1.30 » vaut « 1,3 » ; l\'authentification ne fait pas partie de l\'empreinte'
+        );
+        $changed = $input;
+        $changed['observations']['NEUROLOGICAL']['note'] = 'G14';
+        self::assertNotSame($version, EvaluationService::fingerprint($changed), 'une note modifiée change la version');
+    }
+
+    public function testHistoryOfAnUnknownEpisodeIsNotFound(): void
+    {
+        $dao = $this->createMock(ClinicalImpressionDao::class);
+        $dao->expects(self::never())->method('findActiveByEpisodeOfCare');
+
+        try {
+            $this->service($dao, null, null)->getHistoryByEpisode(999);
+            self::fail('Séjour inexistant : 404 attendu.');
+        } catch (EvaluationRejected $e) {
+            self::assertSame(404, $e->status);
+        }
+    }
+
+    public function testTrailGroupsEachSaveAndShowsWhoChangedWhatWithReadableValues(): void
+    {
+        $at = static fn (string $time): DateTimeImmutable => new DateTimeImmutable('2026-10-15 ' . $time);
+        $event = static fn (int $id, string $field, ?string $old, ?string $new, string $author, string $time) =>
+            new AuditEvent($id, AuditEvent::ENTITY_CLINICAL_IMPRESSION, '9', $field, $old, $new, $author, $at($time));
+        $doctor = 'Dr Paul Martin (médecin, authentification factice)';
+        $creator = 'Dr Claire Morel (médecin, authentification factice)';
+
+        // Du plus récent au plus ancien, comme AuditEventDao::findByEntities().
+        $trail = EvaluationService::presentTrail([
+            $event(4, 'observations[NEUROLOGICAL][value]', 'A', 'V', $doctor, '10:30:00'),
+            $event(3, 'summary', 'Stable.', null, $doctor, '10:30:00'),
+            $event(2, 'restingEnergyExpenditure', '1611', '1859', $creator, '09:00:00'),
+            $event(1, EvaluationService::AUDIT_FIELD_CREATED, null, 'STANDARD', $creator, '08:00:00'),
+        ], ['PRA01' => 'Dr Claire Morel']);
+
+        self::assertSame(['Modification', 'Modification', 'Création'], array_column($trail, 'action'));
+        self::assertSame('15/10/2026 à 10:30', $trail[0]['date']);
+        self::assertSame('Dr Paul Martin', $trail[0]['author'], 'sans la mention de l\'authentification factice');
+        self::assertSame([
+            ['label' => 'Synthèse clinique à l\'admission', 'old' => 'Stable.', 'new' => null],
+            ['label' => 'Neurologique (liste)', 'old' => 'A : éveillé (alert)', 'new' => 'V : répond à la voix'],
+        ], $trail[0]['changes'], 'un enregistrement = une entrée, champs dans l\'ordre d\'écriture');
+        self::assertSame('1859 kcal/j', $trail[1]['changes'][0]['new']);
+        self::assertSame([], $trail[2]['changes']);
+    }
+
+    public function testFieldLabelsAreReadable(): void
+    {
+        self::assertSame('Synthèse clinique à l\'admission', EvaluationService::fieldLabel('summary'));
+        self::assertSame('Neurologique (liste)', EvaluationService::fieldLabel('observations[NEUROLOGICAL][value]'));
+        self::assertSame(
+            'Cardiovasculaire (Interprétation de l\'ECG)',
+            EvaluationService::fieldLabel('observations[CARDIOVASCULAR][interpretation]')
+        );
+    }
+
+    public function testUpdateWritesOnlyChangedFieldsAndTracesEachOneWithOldAndNewValues(): void
+    {
+        $current = $this->savedImpression();
+        $dao = $this->createMock(ClinicalImpressionDao::class);
+        $dao->method('findById')->willReturn($current);
+        $dao->method('findForUpdate')->willReturn($current);
+        $updated = null;
+        $dao->expects(self::once())->method('update')
+            ->willReturnCallback(static function (
+                ClinicalImpression $new,
+                ClinicalImpression $expected
+            ) use (
+                &$updated,
+                $current
+            ): bool {
+                self::assertSame($current, $expected, 'clause optimiste : valeurs lues');
+                $updated = $new;
+                return true;
+            });
+        $dao->expects(self::once())->method('updateObservation')
+            ->with(
+                self::callback(static fn (ClinicalObservation $o): bool => $o->getIdClinicalObservation() === '1'
+                    && $o->getValueCodeableConcept() === 'V'),
+                $current->getObservations()[0]
+            )
+            ->willReturn(true);
+        $dao->expects(self::once())->method('softDeleteObservation')->with($current->getObservations()[1])
+            ->willReturn(true);
+        $dao->expects(self::once())->method('insertObservation')
+            ->with(self::callback(static fn (ClinicalObservation $o): bool => $o->getCategory() === 'HEMODYNAMIC'), '9')
+            ->willReturn('3');
+        $events = [];
+        $audit = $this->createMock(AuditEventDao::class);
+        $audit->method('insert')->willReturnCallback(static function (AuditEvent $event) use (&$events): int {
+            $events[] = $event;
+            return count($events);
+        });
+
+        $input = EvaluationService::toInput($current);
+        $input['version'] = EvaluationService::fingerprint($input);
+        $input['summary'] = 'Amélioration.';
+        $input['aggressionFactor'] = '1,5';
+        $input['observations']['NEUROLOGICAL']['value'] = 'V';
+        $input['observations']['CARDIOVASCULAR'] = ['value' => '', 'note' => '', 'interpretation' => ''];
+        $input['observations']['HEMODYNAMIC']['note'] = 'Scanner tardif : pas de saignement actif';
+        $input += ['idPractitioner' => 'PRA02', 'password' => 'x'];
+
+        $result = $this->service($dao, $audit)->updateStandard('9', $input);
+
+        self::assertSame(['idEpisodeOfCare' => 1, 'changes' => 6], $result, 'six champs saisis (la DER est déduite)');
+        self::assertInstanceOf(ClinicalImpression::class, $updated);
+        self::assertSame('9', $updated->getIdClinicalImpression());
+        self::assertSame('PRA01', $updated->getIdPractitioner(), 'l\'auteur de l\'évaluation ne change pas');
+        self::assertSame(1859, $updated->getRestingEnergyExpenditure(), 'DER recalculée : 1 239,16 × 1,5');
+        $traces = [];
+        foreach ($events as $event) {
+            $traces[$event->getField()] = [$event->getOldValue(), $event->getNewValue()];
+            self::assertSame('9', $event->getEntityId());
+            self::assertStringStartsWith('Dr Paul Martin', $event->getAuthor(), 'médecin qui modifie');
+        }
+        self::assertSame([
+            'aggressionFactor' => ['1,3', '1,5'],
+            'summary' => ['Stable.', 'Amélioration.'],
+            'observations[NEUROLOGICAL][value]' => ['A', 'V'],
+            'observations[CARDIOVASCULAR][value]' => ['SINUS', null],
+            'observations[CARDIOVASCULAR][interpretation]' => ['Sinusal', null],
+            'observations[HEMODYNAMIC][note]' => [null, 'Scanner tardif : pas de saignement actif'],
+            'restingEnergyExpenditure' => ['1611', '1859'],
+        ], $traces, 'une trace par champ modifié, oldValue → newValue');
+    }
+
+    public function testUpdateOfAnEvaluationChangedMeanwhileIsAConflictWithoutAnyWrite(): void
+    {
+        $current = $this->savedImpression();
+        $dao = $this->createMock(ClinicalImpressionDao::class);
+        $dao->method('findById')->willReturn($current);
+        $dao->method('findForUpdate')->willReturn($current);
+        $dao->expects(self::never())->method('update');
+        $dao->expects(self::never())->method('updateObservation');
+        $audit = $this->createMock(AuditEventDao::class);
+        $audit->expects(self::never())->method('insert');
+
+        $displayed = EvaluationService::toInput($current);
+        $displayed['summary'] = 'Version lue par le médecin avant la modification d\'un collègue.';
+        $input = ['version' => EvaluationService::fingerprint($displayed), 'summary' => 'Ma correction']
+            + $displayed + ['idPractitioner' => 'PRA01', 'password' => 'x'];
+
+        try {
+            $this->service($dao, $audit)->updateStandard('9', $input);
+            self::fail('Conflit attendu.');
+        } catch (EvaluationRejected $e) {
+            self::assertSame(409, $e->status);
+            self::assertSame(EvaluationService::CONFLICT_MESSAGE, $e->errors[EvaluationService::FORM_ERROR]);
+        }
+    }
+
+    public function testUpdateIsRefusedWhenNothingChangesOrTheRequestIsNotAllowed(): void
+    {
+        $current = $this->savedImpression();
+        $dao = $this->createMock(ClinicalImpressionDao::class);
+        $dao->method('findById')->willReturnCallback(static fn (string $id) => $id === '9' ? $current : null);
+        $dao->method('findForUpdate')->willReturn($current);
+        $dao->expects(self::never())->method('update');
+        $service = $this->service($dao);
+        $input = EvaluationService::toInput($current);
+        $input += ['version' => EvaluationService::fingerprint($input), 'idPractitioner' => 'PRA01', 'password' => 'x'];
+
+        $cases = [
+            'aucune modification' => ['9', $input, 422],
+            'version absente' => ['9', ['version' => ''] + $input, 422],
+            'soignant (RG5)' => ['9', ['idPractitioner' => 'PRA04'] + $input, 403],
+            'évaluation inconnue ou supprimée' => ['404', $input, 404],
+        ];
+        foreach ($cases as $case => [$id, $data, $status]) {
+            try {
+                $service->updateStandard($id, $data);
+                self::fail($case . ' : refus attendu.');
+            } catch (EvaluationRejected $e) {
+                self::assertSame($status, $e->status, $case);
+            }
+        }
+    }
+
+    public function testSoftDeleteMarksTheEvaluationRemovedAndTracesTheCancellation(): void
+    {
+        $current = $this->savedImpression();
+        $dao = $this->createMock(ClinicalImpressionDao::class);
+        $dao->method('findById')->willReturn($current);
+        $dao->method('findForUpdate')->willReturn($current);
+        $dao->expects(self::once())->method('softDelete')->with('9')->willReturn(true);
+        $traced = null;
+        $audit = $this->createMock(AuditEventDao::class);
+        $audit->expects(self::once())->method('insert')
+            ->willReturnCallback(static function (AuditEvent $event) use (&$traced): int {
+                $traced = $event;
+                return 1;
+            });
+
+        $result = $this->service($dao, $audit)->softDelete(
+            '9',
+            ['idPractitioner' => 'PRA02', 'password' => 'x', 'reason' => 'mauvais dossier']
+        );
+
+        self::assertSame(
+            ['idEpisodeOfCare' => 1, 'effectiveDateTime' => '14/10/2026 14:00', 'observations' => 2],
+            $result
+        );
+        self::assertInstanceOf(AuditEvent::class, $traced);
+        self::assertSame(EvaluationService::AUDIT_FIELD_REMOVED, $traced->getField());
+        self::assertSame('9', $traced->getEntityId());
+        self::assertStringStartsWith('Dr Paul Martin', $traced->getAuthor());
+        self::assertStringContainsString('RG10', (string) $traced->getDetail());
+        self::assertStringContainsString('motif : mauvais dossier', (string) $traced->getDetail());
+    }
+
+    public function testSoftDeleteIsRefusedWithoutADoctorOrForAMissingEvaluation(): void
+    {
+        $dao = $this->createMock(ClinicalImpressionDao::class);
+        $dao->method('findById')->willReturnCallback(fn (string $id) => $id === '9' ? $this->savedImpression() : null);
+        $dao->expects(self::never())->method('softDelete');
+        $service = $this->service($dao);
+
+        $cases = [
+            'soignant (RG5)' => ['9', ['idPractitioner' => 'PRA04', 'password' => 'x'], 403, []],
+            'médecin et mot de passe manquants' => ['9', ['idPractitioner' => '', 'password' => ''], 422,
+                ['idPractitioner', 'password']],
+            'déjà supprimée' => ['8', ['idPractitioner' => 'PRA01', 'password' => 'x'], 404, ['form']],
+        ];
+        foreach ($cases as $case => [$id, $input, $status, $fields]) {
+            try {
+                $service->softDelete($id, $input);
+                self::fail($case . ' : refus attendu.');
+            } catch (EvaluationRejected $e) {
+                self::assertSame($status, $e->status, $case);
+                if ($fields !== []) {
+                    self::assertEqualsCanonicalizing($fields, array_keys($e->errors), $case);
+                }
+            }
+        }
+    }
+
+    /** Évaluation 9 enregistrée sur le séjour 1 : neurologique « A », cardiovasculaire « SINUS » avec ECG. */
+    private function savedImpression(): ClinicalImpression
+    {
+        $at = new DateTimeImmutable('2026-10-14 14:00');
+
+        return new ClinicalImpression(
+            '9',
+            1,
+            'PRA01',
+            ClinicalImpression::KIND_STANDARD,
+            $at,
+            description: 'Patient conscient.',
+            aggressionFactor: 1.3,
+            restingEnergyExpenditure: 1611,
+            summary: 'Stable.',
+            details: ['initiallyCompletedBy' => 'PRA03'],
+            recordedAt: $at,
+            observations: [
+                new ClinicalObservation('1', '9', ClinicalObservation::CATEGORY_NEUROLOGICAL, $at, 'A', 'G15'),
+                new ClinicalObservation(
+                    '2',
+                    '9',
+                    ClinicalObservation::CATEGORY_CARDIOVASCULAR,
+                    $at,
+                    'SINUS',
+                    null,
+                    'Sinusal'
+                ),
+            ]
+        );
+    }
+
     /** Saisie complète et valide, telle que la lit EvaluationController::readInput(). */
     private function nominalInput(): array
     {

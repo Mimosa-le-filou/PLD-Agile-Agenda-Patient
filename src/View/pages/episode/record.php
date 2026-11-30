@@ -6,8 +6,9 @@ use Aura\Service\RecordSectionService;
 /**
  * Dossier du séjour et gestion des allergies connues du patient : bandeau (RG2),
  * menu figé, résumé, allergies, dossier complet éditable, historique des modifications, évaluations médicales
- * (« Évaluations et suivi », UC3, lecture seule, bouton « Nouvelle évaluation » vers UC1), séjours du
- * patient, prescriptions en cours, et fenêtre de validation par un médecin (authentification FACTICE).
+ * (« Évaluations et suivi » : UC3 en lecture seule, « Nouvelle évaluation » UC1, « Modifier » UC4,
+ * « Supprimer » UC5), séjours du patient, prescriptions en cours, et fenêtre de validation par un médecin
+ * (authentification FACTICE).
  * Rendue par EpisodeOfCareController::show() (GET /sejour?id=…), et en 422 après un ajout ou un retrait
  * d'allergie refusé (POST /sejour/allergies/ajouter|retirer). Données de PatientRecordService::record().
  * Scripts : form.js (arrêt d'une ligne), confirm.js (retrait d'une allergie), inline-edit.js (un champ),
@@ -42,7 +43,11 @@ use Aura\Service\RecordSectionService;
  * @var bool $evaluationsEnabled section « Évaluations et suivi » affichée (false par défaut)
  * @var list<array<string, mixed>> $evaluations évaluations actives du séjour, vue-modèle de
  *      EvaluationService::present(), de la plus récente à la plus ancienne ([] par défaut)
- * @var ?array<string, mixed> $savedEvaluation évaluation qui vient d'être enregistrée (message), null sinon
+ * @var ?array<string, mixed> $savedEvaluation évaluation qui vient d'être enregistrée ou modifiée (message), null
+ *      sinon
+ * @var ?int $evaluationChanges nombre de champs modifiés (UC4) si $savedEvaluation vient d'être modifiée
+ * @var bool $evaluationRemoved une évaluation vient d'être supprimée (UC5, retour sans JavaScript)
+ * @var array<string, string> $evaluationDoctors médecins habilités : fenêtre de suppression d'une évaluation
  */
 $allergyError = $allergyError ?? null;
 $sections = $sections ?? [];
@@ -434,6 +439,10 @@ if ($editable) {
         <?= View::render('components/evaluation_history', [
             'evaluations' => $evaluations,
             'savedEvaluation' => $savedEvaluation,
+            'evaluationChanges' => $evaluationChanges ?? null,
+            'evaluationRemoved' => $evaluationRemoved ?? false,
+            'doctors' => $evaluationDoctors ?? [],
+            'csrfToken' => $csrfToken ?? '',
             'idEpisodeOfCare' => $idEpisodeOfCare,
             'ongoing' => $episodeOfCare['ongoing'],
         ]) ?>

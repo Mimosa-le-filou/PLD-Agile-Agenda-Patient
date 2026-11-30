@@ -172,7 +172,7 @@ try {
         );
     };
 
-    // Évaluations médicales (sprint 2, UC1) : DAO des évaluations (fiches et bilan inclus), trace AuditEvent,
+    // Évaluations médicales (UC1, UC3, UC4, UC5) : DAO des évaluations (fiches et bilan inclus), trace AuditEvent,
     // transaction, dossier (bandeau RG2, séjour en cours) et médecins habilités (authentification factice).
     $evaluationService = static function (PDO $pdo): EvaluationService {
         return new EvaluationService(
@@ -427,11 +427,15 @@ try {
     $router->post('/care-plans/validate', static fn () => $carePlans()->validate());
     $router->post('/care-plans/stop', static fn () => $carePlans()->stop());
     $router->get('/care-plans/protocol-lines', static fn () => $carePlans()->protocolLines());
-    // Évaluation médicale classique (UC1) : formulaire, puis enregistrement validé par un médecin (factice).
+    // Évaluation médicale classique : création (UC1), modification avec concurrence optimiste (UC4) et
+    // suppression logique (UC5), chacune validée par un médecin (authentification factice).
     $evaluationController = static fn (): EvaluationController =>
         new EvaluationController($evaluationService(Database::get()));
     $router->get('/evaluations/new', static fn () => $evaluationController()->newForm());
     $router->post('/evaluations/create', static fn () => $evaluationController()->create());
+    $router->get('/evaluations/edit', static fn () => $evaluationController()->editForm());
+    $router->post('/evaluations/update', static fn () => $evaluationController()->update());
+    $router->post('/evaluations/delete', static fn () => $evaluationController()->delete());
     $router->get('/agenda-patient', $getAgenda);
     $router->post('/agenda-patient/soin', $careAction);
     $router->get('/equipes', static fn () => $teamController()->teams());

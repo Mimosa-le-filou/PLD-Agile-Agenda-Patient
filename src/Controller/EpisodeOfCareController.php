@@ -33,7 +33,8 @@ final class EpisodeOfCareController
      * form.js : arrêt d'une ligne de prescription en AJAX ; confirm.js : confirmation du retrait d'une
      * allergie ; inline-edit.js : édition champ par champ du dossier complet ; record-menu.js : menu figé ;
      * date-input.js : dates saisies en JJ/MM/AAAA ; part-edit.js : modification d'une partie, fin de séjour
-     * et décès, avec la fenêtre de validation par un médecin.
+     * et décès, avec la fenêtre de validation par un médecin ; evaluation-delete.js : suppression logique d'une
+     * évaluation (UC5), fenêtre de confirmation et retrait immédiat de l'historique.
      */
     private const RECORD_SCRIPTS = [
         '/js/form.js',
@@ -42,6 +43,7 @@ final class EpisodeOfCareController
         '/js/record-menu.js',
         '/js/date-input.js',
         '/js/part-edit.js',
+        '/js/evaluation-delete.js',
     ];
     /**
      * agenda.js : filtres, impression et dialogue d'action sur un soin ; auto-submit.js : changement de jour
@@ -264,16 +266,22 @@ final class EpisodeOfCareController
 
     /**
      * Section « Évaluations et suivi » (UC3) : évaluations actives du séjour, de la plus récente à la plus
-     * ancienne, et celle qui vient d'être enregistrée (?evaluation=…) pour le message de confirmation. Sans
-     * EvaluationService, la section n'est pas affichée.
+     * ancienne (le séjour a déjà été vérifié par showRecord(), 404 sinon), et les messages de retour :
+     * évaluation enregistrée (?evaluation=…) ou modifiée (&modifications=n, UC4), évaluation supprimée
+     * (?evaluationRemoved=…, UC5, sans JavaScript). Médecins habilités : fenêtre de suppression
+     * (authentification factice). Sans EvaluationService, la section n'est pas affichée.
      *
      * @return array{evaluationsEnabled: bool, evaluations: list<array<string, mixed>>,
-     *               savedEvaluation: ?array<string, mixed>}
+     *               savedEvaluation: ?array<string, mixed>, evaluationChanges: ?int, evaluationRemoved: bool,
+     *               evaluationDoctors: array<string, string>}
      */
     private function evaluations(int $idEpisodeOfCare): array
     {
         if ($this->evaluationService === null) {
-            return ['evaluationsEnabled' => false, 'evaluations' => [], 'savedEvaluation' => null];
+            return [
+                'evaluationsEnabled' => false, 'evaluations' => [], 'savedEvaluation' => null,
+                'evaluationChanges' => null, 'evaluationRemoved' => false, 'evaluationDoctors' => [],
+            ];
         }
         $evaluations = $this->evaluationService->history($idEpisodeOfCare);
         $savedId = self::readId($_GET['evaluation'] ?? null);
@@ -283,8 +291,18 @@ final class EpisodeOfCareController
                 $saved = $evaluation;
             }
         }
+        $changes = $_GET['modifications'] ?? null;
 
-        return ['evaluationsEnabled' => true, 'evaluations' => $evaluations, 'savedEvaluation' => $saved];
+        return [
+            'evaluationsEnabled' => true,
+            'evaluations' => $evaluations,
+            'savedEvaluation' => $saved,
+            'evaluationChanges' => $saved !== null && is_string($changes) && ctype_digit($changes)
+                ? (int) $changes
+                : null,
+            'evaluationRemoved' => self::readId($_GET['evaluationRemoved'] ?? null) !== null,
+            'evaluationDoctors' => $this->evaluationService->doctors(),
+        ];
     }
 
     /** Id lu dans la requête (query string ou corps du POST) ; null si absent ou mal formé. */

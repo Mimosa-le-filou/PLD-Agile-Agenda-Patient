@@ -10,6 +10,10 @@ use Aura\Service\EvaluationService;
  *    renseigné, conclusion. Les évaluations supprimées (removedAt) ne sont jamais affichées. État vide explicite
  *    avec raccourci vers la création ;
  *  - UC1 : bouton « Nouvelle évaluation » (séjour en cours seulement) ;
+ *  - UC2 : bouton « Bilan de déchocage » (séjour en cours sans bilan de déchocage actif ; sinon lien vers le bilan
+ *    existant, un seul par séjour) ;
+ *  - UC6 : un bilan de déchocage se déplie lui aussi, en lecture seule, sur les blocs de l'écran du service
+ *    (EvaluationService::present() → ShockRoomService::presentSections()) ;
  *  - UC4 : bouton « Modifier » d'une évaluation classique, vers le formulaire pré-rempli ;
  *  - suivi des modifications (retour PO) : sous chaque évaluation, qui l'a créée puis modifiée, quand, et pour
  *    chaque champ modifié l'ancienne et la nouvelle valeur (traces AuditEvent, lecture seule) ;
@@ -36,6 +40,15 @@ $doctors = $doctors ?? [];
 $csrfToken = $csrfToken ?? '';
 $count = count($evaluations);
 $newUrl = '/evaluations/new?idEpisodeOfCare=' . $idEpisodeOfCare;
+$shockRoomUrl = '/evaluations/shock-room/new?idEpisodeOfCare=' . $idEpisodeOfCare;
+// Bilan de déchocage actif du séjour (au plus un, contrainte uq_clinicalimpression_shockroom) : pas de second.
+$activeShockRoom = null;
+foreach ($evaluations as $item) {
+    if ($item['kind'] === 'SHOCK_ROOM') {
+        $activeShockRoom = $item;
+        break;
+    }
+}
 ?>
 <section class="record-evaluations" aria-labelledby="titre-evaluations" data-evaluation-history>
     <div class="record-evaluations__header">
@@ -52,6 +65,17 @@ $newUrl = '/evaluations/new?idEpisodeOfCare=' . $idEpisodeOfCare;
                     <?= View::render('components/icon', ['name' => 'plus']) ?>
                     Nouvelle évaluation
                 </a>
+                <?php if ($activeShockRoom === null) : ?>
+                    <a class="button button--secondary" href="<?= View::e($shockRoomUrl) ?>">
+                        <?= View::render('components/icon', ['name' => 'plus']) ?>
+                        Bilan de déchocage
+                    </a>
+                <?php else : ?>
+                    <a class="button button--secondary" href="#evaluation-<?= View::e($activeShockRoom['id']) ?>"
+                       title="Un seul bilan de déchocage actif par séjour">
+                        Bilan de déchocage saisi
+                    </a>
+                <?php endif; ?>
             </p>
         <?php else : ?>
             <p class="record-evaluations__closed">Séjour en cours requis pour créer une évaluation.</p>
@@ -68,7 +92,9 @@ $newUrl = '/evaluations/new?idEpisodeOfCare=' . $idEpisodeOfCare;
     <?php elseif ($savedEvaluation !== null) : ?>
         <p class="b3-success record-evaluations__saved" role="status">
             <?= View::render('components/icon', ['name' => 'circle-check']) ?>
-            Évaluation <?= View::e(mb_strtolower($savedEvaluation['kindLabel'])) ?> enregistrée le
+            <?= $savedEvaluation['kind'] === 'SHOCK_ROOM'
+                ? 'Bilan de déchocage enregistré le'
+                : 'Évaluation ' . View::e(mb_strtolower($savedEvaluation['kindLabel'])) . ' enregistrée le' ?>
             <?= View::e($savedEvaluation['recordedAt'] ?? '') ?> par <?= View::e($savedEvaluation['practitioner']) ?>.
         </p>
     <?php endif; ?>
@@ -86,8 +112,8 @@ $newUrl = '/evaluations/new?idEpisodeOfCare=' . $idEpisodeOfCare;
         <?= View::render('components/empty_state', [
             'title' => 'Aucune évaluation enregistrée pour ce séjour.',
             'text' => $ongoing
-                ? 'Commencez par l\'évaluation médicale classique par systèmes. Le bilan de déchocage sera '
-                    . 'disponible dans une prochaine version.'
+                ? 'Commencez par l\'évaluation médicale classique par systèmes ou, pour une admission en urgence '
+                    . 'vitale après SMUR / SAMU, par le bilan de déchocage.'
                 : 'Le séjour est clos : aucune évaluation ne peut plus y être créée.',
             'icon' => 'clipboard-list',
         ]) ?>
@@ -97,6 +123,12 @@ $newUrl = '/evaluations/new?idEpisodeOfCare=' . $idEpisodeOfCare;
                     <?= View::render('components/icon', ['name' => 'plus']) ?>
                     Nouvelle évaluation classique
                 </a>
+                <?php if ($activeShockRoom === null) : ?>
+                    <a class="button button--secondary" href="<?= View::e($shockRoomUrl) ?>">
+                        <?= View::render('components/icon', ['name' => 'plus']) ?>
+                        Nouveau bilan de déchocage
+                    </a>
+                <?php endif; ?>
             </p>
         <?php endif; ?>
     </div>
@@ -176,6 +208,10 @@ $newUrl = '/evaluations/new?idEpisodeOfCare=' . $idEpisodeOfCare;
                                 ]) ?>
                             <?php endif; ?>
 
+                            <?php if ($evaluation['kind'] === 'SHOCK_ROOM') : ?>
+                                <p class="evaluation-card__readonly">Un seul bilan de déchocage actif par séjour. Sa
+                                    modification et sa suppression arriveront dans une prochaine version.</p>
+                            <?php endif; ?>
                             <?php if ($editable) : ?>
                                 <div class="evaluation-card__actions">
                                     <span class="evaluation-card__actions-help">Réservé aux médecins</span>

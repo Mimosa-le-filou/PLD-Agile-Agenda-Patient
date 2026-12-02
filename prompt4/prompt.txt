@@ -1,0 +1,6 @@
+Implémente le sprint 4 c'est à dire les évaluations spécialisées dites "déchocage". Attention : il ne faut implémenter que la partie création de ces évaluations
+la modification et suppression seront réalisées lors d'un prochain sprint. Le screen dans ce dossier correspond aux tâches à réaliser
+
+Comme les autres prompts tu trouveras tout ce dont tu as besoin dans les dossiers prompt1, prompt2, prompt3, prompt4 (lis les avec assiduité), notamment tes anciens comptes rendus ainsi que les documents
+décrivant la logique métier de l'application. N'oublie pas de regarder l'intégralité de l'app pour le contexte.
+Tu feras un compte rendu de ce sprint ci dans ce dossier, consacré à l'implémentation des bilans spécialisés de déchocage. 

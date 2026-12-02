@@ -6,6 +6,7 @@ namespace Aura\Dao;
 
 use Aura\Domain\ClinicalImpression;
 use Aura\Domain\ClinicalObservation;
+use Aura\Domain\ShockRoomAssessment;
 use DateTimeImmutable;
 use LogicException;
 use PDO;
@@ -87,14 +88,36 @@ class ClinicalImpressionDao
         );
         $stmt->execute(['idEpisodeOfCare' => (string) $idEpisodeOfCare]);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        $observations = $this->observations->findByClinicalImpressions(
-            array_map(static fn (array $r): string => (string) $r['idClinicalImpression'], $rows)
-        );
+        $ids = array_map(static fn (array $r): string => (string) $r['idClinicalImpression'], $rows);
+        $observations = $this->observations->findByClinicalImpressions($ids);
+        // Bilans de déchocage (UC6) chargés eux aussi en une seule requête.
+        $assessments = $this->shockRoomAssessments->findByClinicalImpressions($ids);
 
         return array_map(
-            fn (array $r) => $this->map($r, $observations[(string) $r['idClinicalImpression']] ?? []),
+            fn (array $r) => $this->map(
+                $r,
+                $observations[(string) $r['idClinicalImpression']] ?? [],
+                $assessments
+            ),
             $rows
         );
+    }
+
+    /**
+     * Identifiant du bilan de déchocage actif du séjour (évaluation SHOCK_ROOM non retirée), ou null s'il n'y en a
+     * pas : précondition de l'UC2 (au plus un bilan actif par séjour, contrainte uq_clinicalimpression_shockroom
+     * sur la colonne générée shockRoomKey). Un bilan retiré (removedAt) libère la place.
+     */
+    public function findActiveShockRoomId(int|string $idEpisodeOfCare): ?string
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT idClinicalImpression FROM ClinicalImpression
+             WHERE idEpisodeOfCare = :idEpisodeOfCare AND shockRoomKey = 1'
+        );
+        $stmt->execute(['idEpisodeOfCare' => (string) $idEpisodeOfCare]);
+        $id = $stmt->fetchColumn();
+
+        return $id === false ? null : (string) $id;
     }
 
     /**
@@ -341,8 +364,10 @@ class ClinicalImpressionDao
     /**
      * @param array<string, ?string> $r ligne aux colonnes de COLUMNS
      * @param ClinicalObservation[]|null $observations fiches déjà chargées (historique) ; null : lues ici
+     * @param array<string, ShockRoomAssessment>|null $assessments bilans déjà chargés (historique),
+     *        par évaluation ; null : lu ici
      */
-    private function map(array $r, ?array $observations = null): ClinicalImpression
+    private function map(array $r, ?array $observations = null, ?array $assessments = null): ClinicalImpression
     {
         $id = (string) $r['idClinicalImpression'];
 
@@ -366,9 +391,11 @@ class ClinicalImpressionDao
             recordedAt: new DateTimeImmutable((string) $r['recordedAt']),
             removedAt: $r['removedAt'] !== null ? new DateTimeImmutable($r['removedAt']) : null,
             observations: $observations ?? $this->observations->findByClinicalImpression($id),
-            shockRoomAssessment: $r['kind'] === ClinicalImpression::KIND_SHOCK_ROOM
-                ? $this->shockRoomAssessments->findByClinicalImpression($id)
-                : null
+            shockRoomAssessment: match (true) {
+                $r['kind'] !== ClinicalImpression::KIND_SHOCK_ROOM => null,
+                $assessments !== null => $assessments[$id] ?? null,
+                default => $this->shockRoomAssessments->findByClinicalImpression($id),
+            }
         );
     }
 }

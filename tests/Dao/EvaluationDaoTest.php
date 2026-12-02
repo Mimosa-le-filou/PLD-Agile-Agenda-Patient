@@ -466,6 +466,33 @@ final class EvaluationDaoTest extends TestCase
         self::assertNotSame($first, $this->impressions->insert($this->shockRoomImpression()));
     }
 
+    public function testActiveShockRoomOfAnEpisodeIsFoundAndLoadedWithTheHistory(): void
+    {
+        $existing = $this->impressions->findActiveShockRoomId(1);
+        if ($existing !== null) {
+            self::markTestSkipped('Le séjour 1 a déjà un bilan de déchocage actif dans cette base.');
+        }
+        $standard = $this->impressions->insert($this->standard('2030-03-01 08:00:00', 'Zzdao classique', 'A'));
+        $shockRoom = $this->impressions->insert($this->shockRoomImpression());
+
+        self::assertSame($shockRoom, $this->impressions->findActiveShockRoomId(1), 'précondition de l\'UC2');
+        self::assertNull($this->impressions->findActiveShockRoomId(3), 'autre séjour');
+
+        // Historique : le bilan est chargé avec l'évaluation (requête groupée), pas pour l'évaluation classique.
+        $history = [];
+        foreach ($this->impressions->findActiveByEpisodeOfCare(1) as $impression) {
+            $history[(string) $impression->getIdClinicalImpression()] = $impression;
+        }
+        self::assertSame(9, $history[$shockRoom]->getShockRoomAssessment()?->getGlasgowScore());
+        self::assertSame(150, $history[$shockRoom]->getShockRoomAssessment()?->getIgs2Score());
+        self::assertNull($history[$standard]->getShockRoomAssessment());
+
+        // UC8 (prochain sprint) : le retrait libère la place.
+        self::assertTrue($this->impressions->softDelete($shockRoom));
+        self::assertNull($this->impressions->findActiveShockRoomId(1));
+        self::assertSame([], (new ShockRoomAssessmentDao($this->pdo))->findByClinicalImpressions([$shockRoom]));
+    }
+
     public function testPathologiesAreListedAlphabetically(): void
     {
         $labels = array_map(

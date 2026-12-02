@@ -7,11 +7,12 @@ namespace Aura\Tests\Http;
 use Aura\Dao\ClinicalImpressionDao;
 use Aura\Domain\ClinicalImpression;
 use Aura\Domain\ClinicalObservation;
+use Aura\Domain\ShockRoomAssessment;
 use DateTimeImmutable;
 use PDO;
 
 /**
- * Évaluations de test des suites HTTP (UC3, UC4, UC5) : création directe en base (séjour 1 de database/test.sql,
+ * Évaluations de test des suites HTTP (UC2 à UC6) : création directe en base (séjour 1 de database/test.sql,
  * médecin PRA01), synthèse préfixée par « Zz » pour le nettoyage, et effacement complet (évaluations, fiches,
  * traces) dans le finally de chaque test : la base du CI est partagée et le serveur n'a pas de transaction à
  * annuler. Les DELETE ne concernent que ces données de test : l'application n'en exécute aucun (RG10).
@@ -53,7 +54,39 @@ trait EvaluationFixtures
         ));
     }
 
-    /** Efface les évaluations de test dont la synthèse commence par $prefix, leurs fiches et leurs traces. */
+    /**
+     * Bilan de déchocage du séjour 1 (UC2) : grade B, Glasgow 15, Hémocue 13,2, bilan lésionnel abdominal, IGS II
+     * 32, orientation bloc opératoire ; conclusion $summary. Renvoie l'identifiant de l'évaluation.
+     */
+    private function createShockRoom(string $at, string $summary, int $idEpisodeOfCare = 1): string
+    {
+        return (new ClinicalImpressionDao($this->pdo()))->insert(new ClinicalImpression(
+            null,
+            $idEpisodeOfCare,
+            'PRA01',
+            ClinicalImpression::KIND_SHOCK_ROOM,
+            new DateTimeImmutable($at),
+            description: 'Accident de la voie publique, conducteur seul.',
+            summary: $summary,
+            orientation: 'Bloc opératoire',
+            shockRoomAssessment: new ShockRoomAssessment(
+                null,
+                '',
+                arrivalGrade: 'B',
+                smurDurationMinutes: 45,
+                glasgowScore: 15,
+                hemocue2: 13.2,
+                efastResult: 'eFAST normale',
+                lesionDetails: ['abdominal' => 'Pneumopéritoine ; perforation digestive'],
+                igs2Score: 32
+            )
+        ));
+    }
+
+    /**
+     * Efface les évaluations de test dont la synthèse commence par $prefix, leurs fiches, leur bilan de déchocage
+     * et leurs traces.
+     */
     private function deleteEvaluations(string $prefix): void
     {
         $stmt = $this->pdo()->prepare('SELECT idClinicalImpression FROM ClinicalImpression WHERE summary LIKE ?');
@@ -62,6 +95,7 @@ trait EvaluationFixtures
             $this->pdo()->prepare("DELETE FROM AuditEvent WHERE entity = 'ClinicalImpression' AND entityId = ?")
                 ->execute([$id]);
             $this->pdo()->prepare('DELETE FROM ClinicalObservation WHERE idClinicalImpression = ?')->execute([$id]);
+            $this->pdo()->prepare('DELETE FROM ShockRoomAssessment WHERE idClinicalImpression = ?')->execute([$id]);
             $this->pdo()->prepare('DELETE FROM ClinicalImpression WHERE idClinicalImpression = ?')->execute([$id]);
         }
     }

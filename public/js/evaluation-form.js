@@ -1,5 +1,6 @@
 // Formulaire d'évaluation médicale classique (src/View/pages/evaluation/form.php) : création (UC1) et
-// modification (UC4, formulaire marqué data-old) :
+// modification (UC4, formulaire marqué data-old) ; même mécanique pour le bilan de déchocage
+// (src/View/pages/evaluation/shock-room-form.php, UC2 : data-subject, 409 « bilan déjà enregistré ») :
 // - le bloc d'authentification FACTICE du médecin ([data-evaluation-auth]) est placé dans une fenêtre modale
 //   <dialog>, restée DANS le formulaire : ses champs (idPractitioner, password) partent avec la saisie ;
 // - « Valider » vérifie d'abord les contrôles natifs de la saisie (date obligatoire, bornes), puis ouvre la
@@ -130,9 +131,11 @@
         const title = document.createElement('p');
         title.className = 'evaluation-errors__title';
         const count = fields.length + (general ? 1 : 0);
+        // Sujet du message : « L'évaluation » par défaut, « Le bilan de déchocage » (data-subject) pour l'UC2.
+        const subject = form.dataset.subject || 'L\'évaluation';
         title.textContent = count > 1
-            ? `L'évaluation n'a pas été enregistrée : ${count} points à corriger.`
-            : 'L\'évaluation n\'a pas été enregistrée : 1 point à corriger.';
+            ? `${subject} n'a pas été enregistré${form.dataset.subject ? '' : 'e'} : ${count} points à corriger.`
+            : `${subject} n'a pas été enregistré${form.dataset.subject ? '' : 'e'} : 1 point à corriger.`;
         const list = document.createElement('ul');
         if (general) {
             const item = document.createElement('li');
@@ -253,6 +256,11 @@
             dialog.close();
             if (summary) {
                 summary.hidden = true;
+            }
+            // Bilan de déchocage déjà actif (UC2) : le lien mène au bilan existant.
+            const existingLink = conflict.querySelector('[data-evaluation-conflict-link]');
+            if (existingLink && data.existing) {
+                existingLink.href = data.existing;
             }
             conflict.hidden = false;
             conflict.scrollIntoView({ block: 'center' });

@@ -886,6 +886,12 @@ class EvaluationService
             $sections[] = ['title' => 'Conclusion', 'lines' => $conclusion];
         }
         $igs2 = $impression->getShockRoomAssessment()?->getIgs2Score();
+        $summaryLine = $impression->getSummary() ?? ($headline === [] ? null : implode(' · ', $headline));
+        if ($impression->isShockRoom()) {
+            // Bilan de déchocage (UC6) : les blocs de l'écran du service, en lecture seule.
+            $sections = ShockRoomService::presentSections($impression);
+            $summaryLine = ShockRoomService::headline($impression);
+        }
 
         return [
             'id' => (string) $impression->getIdClinicalImpression(),
@@ -896,7 +902,7 @@ class EvaluationService
             'recordedAt' => $impression->getRecordedAt()?->format('d/m/Y à H:i'),
             'practitioner' => $practitioner,
             // Résumé d'une ligne : la synthèse, sinon les valeurs de liste des systèmes renseignés.
-            'headline' => $impression->getSummary() ?? ($headline === [] ? null : implode(' · ', $headline)),
+            'headline' => $summaryLine,
             'der' => self::der($impression),
             'igs2' => $igs2,
             'sections' => $sections,

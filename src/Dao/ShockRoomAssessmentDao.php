@@ -40,6 +40,35 @@ class ShockRoomAssessmentDao
     }
 
     /**
+     * Bilans de plusieurs évaluations actives en une seule requête (historique du séjour, UC3 / UC6) :
+     * idClinicalImpression => bilan. Les évaluations sans bilan, classiques ou retirées sont absentes du résultat.
+     *
+     * @param list<string> $idClinicalImpressions
+     * @return array<string, ShockRoomAssessment>
+     */
+    public function findByClinicalImpressions(array $idClinicalImpressions): array
+    {
+        if ($idClinicalImpressions === []) {
+            return [];
+        }
+        $placeholders = implode(', ', array_fill(0, count($idClinicalImpressions), '?'));
+        $stmt = $this->pdo->prepare(
+            'SELECT ' . self::columns() . ' FROM ShockRoomAssessment
+             WHERE idClinicalImpression IN (' . $placeholders . ')
+               AND idClinicalImpression IN (
+                   SELECT idClinicalImpression FROM ClinicalImpression WHERE removedAt IS NULL
+               )'
+        );
+        $stmt->execute(array_values(array_map('strval', $idClinicalImpressions)));
+        $assessments = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $assessments[(string) $row['idClinicalImpression']] = $this->map($row);
+        }
+
+        return $assessments;
+    }
+
+    /**
      * Enregistre le bilan et renvoie son identifiant. $idClinicalImpression remplace celui du bilan : c'est ainsi
      * que ClinicalImpressionDao::insert() rattache un bilan construit avant l'évaluation.
      *

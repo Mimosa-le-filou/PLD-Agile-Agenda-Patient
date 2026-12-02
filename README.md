@@ -78,6 +78,7 @@ corps du POST). Détail des réponses, des jetons CSRF et de l'authentification 
 | Modifications du dossier (JSON) | `POST /sejour/champ/modifier` (un champ), `POST /sejour/partie/modifier` (une partie), `POST /sejour/cloturer` (fin de séjour), `POST /sejour/deces` (décès, qui termine le séjour) |
 | Évaluation médicale classique (UC1) | `GET /evaluations/new?idEpisodeOfCare=`, `POST /evaluations/create?idEpisodeOfCare=` (JSON pour `form.js`) ; historique dans le dossier, section « Évaluations et suivi » |
 | Modifier une évaluation (UC4) | `GET /evaluations/edit?id=`, `POST /evaluations/update?id=` (concurrence optimiste : 409 si modifiée entre-temps ; une trace par champ) |
+| Bilan de déchocage (UC2) | `GET /evaluations/shock-room/new?idEpisodeOfCare=`, `POST /evaluations/shock-room/create?idEpisodeOfCare=` (un seul bilan actif par séjour : 409 sinon ; bornes Glasgow, IGS II, ISS : 422) |
 | Supprimer une évaluation (UC5) | `POST /evaluations/delete` (suppression logique `removedAt`, aucun DELETE SQL, trace d'annulation) |
 | Prescriptions | `GET /care-plans?idEpisodeOfCare=`, `GET /care-plans/new?idEpisodeOfCare=`, `POST /care-plans/create?idEpisodeOfCare=`, `POST /care-plans/validate?idEpisodeOfCare=`, `POST /care-plans/stop?idEpisodeOfCare=`, `GET /care-plans/protocol-lines?idPlanDefinition=&startDate=` (JSON) |
 | Agenda du patient | `GET /agenda-patient?id=` (ou `?numSejour=`), `&date=AAAA-MM-JJ`, `&vue=semaine` |

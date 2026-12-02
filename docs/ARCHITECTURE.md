@@ -57,6 +57,8 @@ l'authentification des praticiens.
 | `GET /evaluations/edit?id=` | Modification d'une évaluation classique (UC4) : même formulaire, pré-rempli, avec l'empreinte de version (`version`) et les valeurs initiales (`data-old`) ; 400 identifiant invalide, 404 inexistante ou supprimée. |
 | `POST /evaluations/update?id=` | Enregistrement de la modification (AJAX via `form.js`) : CSRF ou praticien non habilité (403), inexistante (404), évaluation modifiée entre-temps (409 `{conflict: true}`, rien n'est écrit), saisie invalide ou aucune modification (422) ; une trace AuditEvent par champ modifié (oldValue → newValue). |
 | `POST /evaluations/delete` | Suppression logique d'une évaluation classique (UC5, `evaluation-delete.js`, champ `id`) : `removedAt` sur l'évaluation et ses fiches, aucun DELETE SQL, trace d'annulation dans AuditEvent ; 403 (CSRF, non médecin), 404 (inexistante ou déjà supprimée), 422 (médecin ou mot de passe manquant) ; JSON `{ok, id, message}` ou 303 vers le dossier. |
+| `GET /evaluations/shock-room/new?idEpisodeOfCare=` | Nouveau bilan de déchocage (UC2, sprint 4) : bandeau collant (RG2), 4 blocs repliables (contexte et relève SMUR / SAMU, équipe et examen clinique, bilans paracliniques et avis extérieurs, conclusion et IGS II) aux libellés de l'écran du service ; 400 identifiant invalide, 404 séjour inexistant ou clos, 409 si un bilan de déchocage est déjà actif sur le séjour (lien vers ce bilan). |
+| `POST /evaluations/shock-room/create?idEpisodeOfCare=` | Enregistrement conjoint `ClinicalImpression` (`SHOCK_ROOM`) + `ShockRoomAssessment` (AJAX via `form.js` après la fenêtre d'auth. factice d'un médecin) : CSRF ou praticien non habilité (403), séjour inexistant ou clos (404), bilan déjà actif (409 `{conflict, existing}`), bornes cliniques (Glasgow 3 à 15, IGS II 0 à 163, ISS 0 à 75, durées et volumes ≥ 0) et champs invalides (422) ; sinon `{ok, redirect}` vers le dossier, bilan déplié ; tracé dans AuditEvent. Modification (UC7) et suppression (UC8) : sprint suivant. |
 | `GET /care-plans?idEpisodeOfCare=` | Prescriptions du séjour (statut de validation RG5, période, note, allergène signalé). |
 | `GET /care-plans/new?idEpisodeOfCare=`, `POST /care-plans/create?idEpisodeOfCare=` | Nouvelle prescription (écran B3) ; l'enregistrement (CSRF, auth. factice du prescripteur) planifie aussi ses soins. |
 | `POST /care-plans/validate?idEpisodeOfCare=` | Validation d'une ordonnance par un médecin habilité (RG5, CSRF, auth. factice). |
@@ -964,6 +966,7 @@ classDiagram
         +findById(idClinicalImpression) ?ClinicalImpression
         +findForUpdate(idClinicalImpression) ?ClinicalImpression
         +findActiveByEpisodeOfCare(idEpisodeOfCare) array
+        +findActiveShockRoomId(idEpisodeOfCare) ?string
         +insert(impression) string
         +update(impression, expected) bool
         +softDelete(idClinicalImpression) bool
@@ -982,6 +985,7 @@ classDiagram
     }
     class ShockRoomAssessmentDao {
         +findByClinicalImpression(idClinicalImpression) ?ShockRoomAssessment
+        +findByClinicalImpressions(idClinicalImpressions) array
         +insert(assessment, idClinicalImpression) string
         +update(assessment) bool
     }
@@ -1180,6 +1184,18 @@ classDiagram
         +presentTrail(events, practitionerNames)$ array
         +present(impression, practitionerNames)$ array
     }
+    class ShockRoomService {
+        +FIELDS, SECTIONS, ORIENTATIONS, CONFLICT_MESSAGE$
+        +emptyInput() array
+        +formFields()$ array
+        +validate(input) array
+        +create(idEpisodeOfCare, input) string
+        +form(idEpisodeOfCare) ?array
+        +doctors() array
+        +toInput(impression)$ array
+        +presentSections(impression)$ array
+        +headline(impression)$ ?string
+    }
 
     PatientRecordService --> EpisodeOfCareDao
     PatientRecordService --> PatientDao
@@ -1211,6 +1227,13 @@ classDiagram
     EvaluationService --> PatientRecordService
     EvaluationService --> ReferenceDataDao
     EvaluationService ..> EvaluationRejected : lève
+    EvaluationService ..> ShockRoomService : présente un bilan (UC6)
+    ShockRoomService --> ClinicalImpressionDao
+    ShockRoomService --> AuditEventDao
+    ShockRoomService --> Transaction
+    ShockRoomService --> PatientRecordService
+    ShockRoomService --> ReferenceDataDao
+    ShockRoomService ..> EvaluationRejected : lève
 ```
 
 `EvaluationService` (sprint 2, UC1) : `validate()` est pure (horloge injectée) et renvoie les erreurs indexées par nom
@@ -1232,6 +1255,18 @@ facultatif dans `detail`). `history()` joint à chaque évaluation son **suivi d
 30/11/2026) : toutes ses traces lues en une requête (`AuditEventDao::findByEntities()`), mises en forme par
 `presentTrail()` (une entrée par création, enregistrement ou suppression, avec date, auteur et, champ par champ,
 ancienne et nouvelle valeur, codes des listes traduits en libellés), affichées par `components/evaluation_trail.php`.
+
+`ShockRoomService` (sprint 4, UC2 : création du bilan de déchocage) : `FIELDS` décrit les 44 champs saisis (libellé
+de l'écran du service, type, longueur ou bornes, unité) et `SECTIONS` les 4 blocs de la spécification découpés en
+groupes de l'écran ; le formulaire, la validation et la lecture seule en découlent. `validate()` est pure (bornes
+officielles de `ClinicalScales` pour Glasgow, IGS II et ISS, ≥ 0 pour les durées, volumes et quantités, longueurs
+des colonnes, heure d'arrivée obligatoire, bilan non vide). `create()` contrôle le séjour (404), le médecin (403),
+l'unicité du bilan actif (`ClinicalImpressionDao::findActiveShockRoomId()`, 409), la saisie et l'authentification
+factice (422), puis écrit l'évaluation `SHOCK_ROOM`, son `ShockRoomAssessment` et la trace `AuditEvent` (champ
+`creation`) dans une transaction ; une violation de `uq_clinicalimpression_shockroom` (deux validations
+simultanées) est aussi rendue en 409. Le bilan lésionnel est saisi région par région (`lesions[…]`,
+`ShockRoomAssessment::LESION_REGIONS`) et stocké dans le JSON `lesionDetails`. `presentSections()` et `headline()`
+servent à `EvaluationService::present()` pour afficher le bilan dans l'historique (UC6).
 
 ### Services des prescriptions, de l'agenda et des équipes
 
@@ -1372,6 +1407,11 @@ classDiagram
         +delete() void
         +readInput(post)$ array
     }
+    class ShockRoomController {
+        +newForm() void
+        +create() void
+        +readInput(post)$ array
+    }
 
     PatientController --> AdmissionService
     PatientController --> PatientListService
@@ -1388,6 +1428,7 @@ classDiagram
     EpisodeOfCareController --> AppointmentService
     EpisodeOfCareController --> EvaluationService
     EvaluationController --> EvaluationService
+    ShockRoomController --> ShockRoomService
     RecordController --> RecordEditService
     RecordController --> RecordSectionService
     CarePlanController --> CarePlanService
@@ -1476,6 +1517,15 @@ classDiagram
   des traces `AuditEvent` déjà écrites). Dans les formulaires d'évaluation, les champs obligatoires sont mis en
   évidence (badge « Obligatoire », liseré rouge tant qu'ils sont vides, badge sur le titre de la section, règles
   rappelées en tête) ; `components/field.php` ajoute la classe `form-row--required` aux champs obligatoires.
+- **Bilan de déchocage, création** (sprint 4, US-03, 2026-12-02) : nouveau service `ShockRoomService`, contrôleur
+  `ShockRoomController` et page `pages/evaluation/shock-room-form.php`, sur le modèle de l'évaluation classique
+  (même fenêtre d'authentification factice, mêmes scripts). Champs et libellés de l'écran du service (captures du
+  24/11/2026), rangés dans les 4 blocs de la spécification UC2. Un seul bilan actif par séjour : bouton « Bilan de
+  déchocage » remplacé par un lien vers le bilan existant, 409 sinon. Aucune modification de schéma : le modèle v2
+  avait déjà toutes les colonnes. « Histoire de la maladie » va dans `ClinicalImpression.description`,
+  « Conclusion » dans `summary`, « Orientation post déchocage » dans `orientation`. Les antécédents et le traitement
+  en cours sont rappelés en lecture seule depuis le dossier. Modification (UC7) et suppression (UC8) : sprint
+  suivant.
 - **Schéma** : toute modification se fait dans `schema.sql` (base recréée) ; les fichiers `migrations/` mettent à
   jour une base existante, dans l'ordre de leurs noms, et se rejouent sans erreur.
 

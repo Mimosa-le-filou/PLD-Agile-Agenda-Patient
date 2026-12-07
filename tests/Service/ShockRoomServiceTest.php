@@ -289,6 +289,160 @@ final class ShockRoomServiceTest extends TestCase
         self::assertSame($sections, $presented['sections'], 'UC6 : même lecture dans l\'historique');
     }
 
+    public function testFingerprintIgnoresHowTheSameNumberIsWritten(): void
+    {
+        $saved = ShockRoomService::toInput($this->savedShockRoom());
+        $typed = ['hemocue2' => '13.2', 'glasgowScore' => '015'] + $saved;
+
+        self::assertSame('13,2', ShockRoomService::normalized($typed)['hemocue2']);
+        self::assertSame('15', ShockRoomService::normalized($typed)['glasgowScore']);
+        self::assertSame(ShockRoomService::fingerprint($saved), ShockRoomService::fingerprint($typed));
+        self::assertNotSame(
+            ShockRoomService::fingerprint($saved),
+            ShockRoomService::fingerprint(['glasgowScore' => '14'] + $saved),
+            'tout changement d\'un champ change l\'empreinte'
+        );
+        self::assertSame('Bilan lésionnel : Traumatisme crânien', ShockRoomService::fieldLabel('lesions[head]'));
+        self::assertSame(ClinicalScales::ARRIVAL_GRADES['B'], ShockRoomService::trailValue('arrivalGrade', 'B'));
+        self::assertSame('45 min', ShockRoomService::trailValue('smurDurationMinutes', '45'));
+        self::assertNull(ShockRoomService::trailValue('summary', ''));
+    }
+
+    public function testUpdateWritesOnlyWhatChangedAndTracesEachField(): void
+    {
+        $current = $this->savedShockRoom();
+        $dao = $this->createMock(ClinicalImpressionDao::class);
+        $dao->method('findById')->willReturn($current);
+        $dao->method('findForUpdate')->willReturn($current);
+        $dao->expects(self::never())->method('update');
+        $dao->expects(self::once())->method('updateShockRoomAssessment')
+            ->with(
+                self::callback(static fn (ShockRoomAssessment $a): bool => $a->getGlasgowScore() === 13
+                    && $a->getIdShockRoomAssessment() === '3' && $a->getHemocue2() === 13.2),
+                $current->getShockRoomAssessment()
+            )
+            ->willReturn(true);
+        $audit = $this->createMock(AuditEventDao::class);
+        $audit->expects(self::once())->method('insert')
+            ->with(self::callback(static fn (AuditEvent $e): bool => $e->getField() === 'glasgowScore'
+                && $e->getOldValue() === '15' && $e->getNewValue() === '13'
+                && $e->getAuthor() === 'Dr Paul Martin (médecin, authentification factice)'
+                && $e->getDetail() === 'Modification du bilan de déchocage : Score de Glasgow'));
+
+        $result = $this->service($dao, $audit)->update('7', $this->editInput($current, ['glasgowScore' => '13']));
+
+        self::assertSame(['idEpisodeOfCare' => 1, 'changes' => 1], $result);
+    }
+
+    public function testStaleVersionIsAConflictAndWritesNothing(): void
+    {
+        $shown = $this->savedShockRoom();
+        $changedMeanwhile = $this->savedShockRoom(14);
+        $dao = $this->createMock(ClinicalImpressionDao::class);
+        $dao->method('findById')->willReturn($shown);
+        $dao->method('findForUpdate')->willReturn($changedMeanwhile);
+        $dao->expects(self::never())->method('update');
+        $dao->expects(self::never())->method('updateShockRoomAssessment');
+        $audit = $this->createMock(AuditEventDao::class);
+        $audit->expects(self::never())->method('insert');
+
+        $conflict = $this->assertRejected(
+            409,
+            fn () => $this->service($dao, $audit)->update('7', $this->editInput($shown, ['glasgowScore' => '13']))
+        );
+        self::assertSame(ShockRoomService::EDIT_CONFLICT_MESSAGE, $conflict->errors['form']);
+    }
+
+    public function testRefusedUpdatesAndRemovalsWriteNothing(): void
+    {
+        $current = $this->savedShockRoom();
+        $dao = $this->createMock(ClinicalImpressionDao::class);
+        $dao->method('findById')->willReturnCallback(static fn (string $id): ?ClinicalImpression => match ($id) {
+            '7' => $current,
+            '8' => new ClinicalImpression('8', 1, 'PRA01', 'STANDARD', new DateTimeImmutable('2026-10-14 08:00')),
+            default => null,
+        });
+        $dao->method('findForUpdate')->willReturn($current);
+        $dao->expects(self::never())->method('updateShockRoomAssessment');
+        $dao->expects(self::never())->method('softDelete');
+        $service = $this->service($dao);
+        $input = $this->editInput($current, ['glasgowScore' => '13']);
+
+        $this->assertRejected(404, fn () => $service->update('999', $input));
+        $this->assertRejected(404, fn () => $service->update('8', $input), 'évaluation classique : UC4');
+        $this->assertRejected(403, fn () => $service->update('7', ['idPractitioner' => 'PRA04'] + $input));
+        $this->assertRejected(422, fn () => $service->update('7', ['glasgowScore' => '2'] + $input));
+        $this->assertRejected(422, fn () => $service->update('7', ['version' => ''] + $input));
+        $unchanged = $this->assertRejected(422, fn () => $service->update('7', $this->editInput($current, [])));
+        self::assertSame(ShockRoomService::NO_CHANGE_MESSAGE, $unchanged->errors['form']);
+        $auth = ['idPractitioner' => 'PRA02', 'password' => 'x'];
+        $this->assertRejected(404, fn () => $service->softDelete('8', $auth));
+        $this->assertRejected(422, fn () => $service->softDelete('7', ['idPractitioner' => '', 'password' => '']));
+    }
+
+    public function testRemovalIsLogicalAndTracedWithTheReason(): void
+    {
+        $current = $this->savedShockRoom();
+        $dao = $this->createMock(ClinicalImpressionDao::class);
+        $dao->method('findById')->willReturn($current);
+        $dao->method('findForUpdate')->willReturn($current);
+        $dao->expects(self::once())->method('softDelete')->with('7')->willReturn(true);
+        $audit = $this->createMock(AuditEventDao::class);
+        $audit->expects(self::once())->method('insert')
+            ->with(self::callback(static fn (AuditEvent $e): bool => $e->getField() === 'suppression'
+                && $e->getOldValue() === 'SHOCK_ROOM' && $e->getNewValue() === null
+                && $e->getDetail() === 'Suppression logique (RG10) du bilan de déchocage du 14/10/2026 14:00, '
+                    . 'séjour 1 ; motif : doublon'));
+
+        self::assertSame(
+            ['idEpisodeOfCare' => 1, 'effectiveDateTime' => '14/10/2026 14:00'],
+            $this->service($dao, $audit)->softDelete('7', [
+                'idPractitioner' => 'PRA02', 'password' => 'x', 'reason' => 'doublon',
+            ])
+        );
+    }
+
+    /** Bilan enregistré n° 7 (bilan n° 3) du séjour 1, signé PRA01 : grade B, Glasgow $glasgow, Hémocue 13,2. */
+    private function savedShockRoom(int $glasgow = 15): ClinicalImpression
+    {
+        return new ClinicalImpression(
+            '7',
+            1,
+            'PRA01',
+            ClinicalImpression::KIND_SHOCK_ROOM,
+            new DateTimeImmutable('2026-10-14 14:00'),
+            summary: 'Laparotomie',
+            orientation: 'Bloc opératoire',
+            recordedAt: new DateTimeImmutable('2026-10-14 14:30'),
+            shockRoomAssessment: new ShockRoomAssessment(
+                '3',
+                '7',
+                arrivalGrade: 'B',
+                glasgowScore: $glasgow,
+                hemocue2: 13.2,
+                lesionDetails: ['abdominal' => 'Pneumopéritoine']
+            )
+        );
+    }
+
+    /**
+     * Saisie du formulaire de modification pré-rempli avec $impression (version comprise), modifiée par $changes,
+     * validée par PRA02.
+     *
+     * @param array<string, string> $changes
+     * @return array<string, mixed>
+     */
+    private function editInput(ClinicalImpression $impression, array $changes): array
+    {
+        $values = ShockRoomService::toInput($impression);
+
+        return $changes + $values + [
+            'version' => ShockRoomService::fingerprint($values),
+            'idPractitioner' => 'PRA02',
+            'password' => 'x',
+        ];
+    }
+
     /** @return EvaluationRejected le refus, pour vérifier ses erreurs */
     private function assertRejected(int $status, callable $call): EvaluationRejected
     {

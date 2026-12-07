@@ -112,6 +112,12 @@ Chaque composant déclare ses paramètres en `@var` dans son en-tête ; les prin
 | `agenda_table` | Tableau d'une tranche de l'agenda du patient | `items` (lignes de `AgendaService::presentDay()`), `caption` (titre lu par les lecteurs d'écran), `validationEnabled` (colonne d'actions), `idEpisodeOfCare`. |
 | `validation_dialog` + `care_buttons` | Action sur un soin depuis les agendas et « Mon planning » : « Valider » (Réalisé ou Non effectué) et « Note » | « Valider » seulement pour un soin en retard ou prévu avant la fin de la rotation en cours ; soignant + mot de passe non vérifié (factice) ; motif obligatoire pour « Non effectué ». Envoi par `agenda.js` à `POST /agenda-patient/soin`. Paramètres : `validators`, `csrfToken`, `back` (dialogue) ; `item`, `idEpisodeOfCare`, `context` (boutons). |
 | `care_line` | Ligne de soin de l'agenda du service (liste de travail et panneau du lit) | Heure, patient dans la liste de travail (lit, nom, décès), soin avec le « + » de la prescription à droite du titre, statut, actions. Pas d'allergies sur la ligne : elles sont dans le panneau du patient choisi. Paramètres : `item`, `showPatient`, `showStatus`, `validationEnabled`, `agendaUrl`. |
+| `evaluation_history` | Section « Évaluations et suivi » du dossier : cartes dépliables (`<details>`) des évaluations classiques et bilans de déchocage, du plus récent au plus ancien ; Modifier, Supprimer…, Ajouter une observation, Poser un diagnostic ; journal replié « Évaluations supprimées » avec Restaurer… | `evaluations`, `removedEvaluations`, `diagnosisBlock`, `doctors`, `csrfToken`, `ongoing`, messages de retour. Suppression : `evaluation-delete.js` ; petits formulaires : `dialog-form.js`. |
+| `evaluation_trail` | Suivi des modifications d'une évaluation (création, modification champ par champ, suppression, restauration, observation) | Ancienne valeur barrée en rouge, nouvelle en vert ; `editUrl` : lien « Revenir à cette valeur » par champ (absent pour une évaluation supprimée). |
+| `restored_value` | Bandeau en tête du formulaire de modification quand une ancienne valeur a été reprise depuis le suivi | Orange (avertissement) : rappelle que rien n'est enregistré avant la validation. |
+| `diagnoses` + `diagnosis_create_form` + `diagnosis_trail` | Bloc « Diagnostics du séjour » : diagnostics avec badge de statut, Changer le statut, Retirer…, Poser un diagnostic, encart « Protocoles de soins suggérés », diagnostics retirés repliés | Badges : Provisoire orange, Confirmé rouge, Résolu vert, Écarté gris barré. Le formulaire de pose reçoit `idClinicalImpression` quand il est ouvert depuis une évaluation. |
+| `doctor_auth` | Médecin + mot de passe (authentification factice) des petits formulaires du dossier | `idPrefix`, `doctors`. |
+| `details[data-dialog-form]` | Petit formulaire déplié sous son bouton, présenté dans une fenêtre modale par `dialog-form.js` | `<summary>` = bouton, `<form data-ajax>` envoyé par `form.js` ; Annuler ou Échap remet le formulaire en place. Sans JavaScript, il se déplie sous le bouton. |
 | `deceased_tag` | Décès d'un patient : icône cœur barré + libellé accordé (« Décédé », « Décédée », « Décédé(e) ») | `iconOnly` dans la liste des patients : icône seule à côté du nom, libellé en infobulle et en texte alternatif. |
 
 Classes utilitaires : `.button` (+ `.button--secondary`, `.button--danger`), `.page-header` / `.page-actions`,
@@ -130,6 +136,9 @@ d'écran seulement), `.skip-link` (lien d'évitement vers le contenu).
 | `to_validate` | À valider par un médecin | `pen-line` | violet | `CarePlan` sans `idValidator` (RG5) |
 | `validated` | Validée | `shield-check` | vert | `CarePlan` validée |
 | `stopped` | Arrêtée | `ban` | gris | ligne de prescription arrêtée |
+
+Statuts des diagnostics du séjour (`.diagnosis-status--…`, US-07) : `provisional` Provisoire (orange), `confirmed`
+Confirmé (rouge), `resolved` Résolu (vert), `refuted` Écarté (gris, barré), `removed` Retiré le … (gris).
 
 Une valeur inconnue en base s'affiche telle quelle, en neutre, avec l'icône `circle-alert` : on ne cache rien.
 
@@ -271,6 +280,7 @@ Les acronymes et les termes techniques ou métier employés dans ce document.
 | Édition en ligne | Modification d'un seul champ du dossier directement dans la page (crayon, puis « Confirmer »). Elle passe par l'authentification factice d'un médecin et est tracée. |
 | Équipe de rotation | Groupe de soignants composé pour une rotation donnée, avec les patients dont il a la charge. Un patient n'appartient qu'à une équipe par rotation. |
 | Exemple grisé (`placeholder`) | Texte d'exemple affiché dans un champ vide, qui disparaît à la saisie. |
+| Observation complémentaire | Note datée et signée ajoutée après coup à une évaluation (retour d'analyses, réaction au traitement), sans la modifier. |
 | Fenêtre modale (`<dialog>`) | Fenêtre ouverte au-dessus de la page, qui bloque le reste jusqu'à sa fermeture (Échap ferme). |
 | Fil d'Ariane | Ligne de liens qui montre où se trouve la page (Patients › Dossier › Agenda) et permet de remonter. |
 | Focus | Élément de la page qui reçoit les frappes du clavier. Il doit toujours être visible (anneau `--focus-ring`). |

@@ -58,7 +58,16 @@ l'authentification des praticiens.
 | `POST /evaluations/update?id=` | Enregistrement de la modification (AJAX via `form.js`) : CSRF ou praticien non habilité (403), inexistante (404), évaluation modifiée entre-temps (409 `{conflict: true}`, rien n'est écrit), saisie invalide ou aucune modification (422) ; une trace AuditEvent par champ modifié (oldValue → newValue). |
 | `POST /evaluations/delete` | Suppression logique d'une évaluation classique (UC5, `evaluation-delete.js`, champ `id`) : `removedAt` sur l'évaluation et ses fiches, aucun DELETE SQL, trace d'annulation dans AuditEvent ; 403 (CSRF, non médecin), 404 (inexistante ou déjà supprimée), 422 (médecin ou mot de passe manquant) ; JSON `{ok, id, message}` ou 303 vers le dossier. |
 | `GET /evaluations/shock-room/new?idEpisodeOfCare=` | Nouveau bilan de déchocage (UC2, sprint 4) : bandeau collant (RG2), 4 blocs repliables (contexte et relève SMUR / SAMU, équipe et examen clinique, bilans paracliniques et avis extérieurs, conclusion et IGS II) aux libellés de l'écran du service ; 400 identifiant invalide, 404 séjour inexistant ou clos, 409 si un bilan de déchocage est déjà actif sur le séjour (lien vers ce bilan). |
-| `POST /evaluations/shock-room/create?idEpisodeOfCare=` | Enregistrement conjoint `ClinicalImpression` (`SHOCK_ROOM`) + `ShockRoomAssessment` (AJAX via `form.js` après la fenêtre d'auth. factice d'un médecin) : CSRF ou praticien non habilité (403), séjour inexistant ou clos (404), bilan déjà actif (409 `{conflict, existing}`), bornes cliniques (Glasgow 3 à 15, IGS II 0 à 163, ISS 0 à 75, durées et volumes ≥ 0) et champs invalides (422) ; sinon `{ok, redirect}` vers le dossier, bilan déplié ; tracé dans AuditEvent. Modification (UC7) et suppression (UC8) : sprint suivant. |
+| `POST /evaluations/shock-room/create?idEpisodeOfCare=` | Enregistrement conjoint `ClinicalImpression` (`SHOCK_ROOM`) + `ShockRoomAssessment` (AJAX via `form.js` après la fenêtre d'auth. factice d'un médecin) : CSRF ou praticien non habilité (403), séjour inexistant ou clos (404), bilan déjà actif (409 `{conflict, existing}`), bornes cliniques (Glasgow 3 à 15, IGS II 0 à 163, ISS 0 à 75, durées et volumes ≥ 0) et champs invalides (422) ; sinon `{ok, redirect}` vers le dossier, bilan déplié ; tracé dans AuditEvent. |
+| `GET /evaluations/shock-room/edit?id=` | Modification d'un bilan de déchocage (UC7, sprint 5) : même formulaire, pré-rempli, empreinte `version` et valeurs initiales `data-old` ; `&restore=<idAuditEvent>` replace l'ancienne valeur d'une trace (« Revenir à cette valeur », retour PO) ; 400 identifiant invalide, 404 inexistant, supprimé ou évaluation classique. |
+| `POST /evaluations/shock-room/update?id=` | Enregistrement de la modification (AJAX via `form.js`) : CSRF ou praticien non habilité (403), inexistant (404), bilan modifié entre-temps (409 `{conflict: true}`, rien n'est écrit), bornes cliniques, saisie invalide ou aucune modification (422) ; mise à jour de `ClinicalImpression` et/ou `ShockRoomAssessment` avec clause optimiste ; une trace AuditEvent par champ modifié ; médecin signataire inchangé (RG10). |
+| `POST /evaluations/shock-room/delete` | Suppression logique d'un bilan (UC8, `evaluation-delete.js`, champ `id`) : `removedAt` sur l'évaluation, aucun DELETE SQL, `shockRoomKey` libéré (un nouveau bilan peut être saisi), trace d'annulation ; 403 / 404 / 422 ; JSON `{ok, id, idEpisodeOfCare, message}` ou 303. |
+| `POST /evaluations/restore` | Restauration d'une évaluation (classique ou bilan) supprimée par erreur (retour PO du 02/12/2026, champ `id`) : `removedAt = NULL` sur l'évaluation et les fiches retirées avec elle, trace `restauration` ; 403 / 404 (inexistante ou active) / 409 (un autre bilan de déchocage est actif) / 422. |
+| `POST /evaluations/notes/create` | Observation complémentaire d'une évaluation active (retour PO : retour d'analyses, réaction au traitement ; champs `id`, `kind`, `text`) : table `ClinicalImpressionNote`, trace `observation-complementaire` ; 403 / 404 / 422. |
+| `POST /diagnoses/create?idEpisodeOfCare=` | Diagnostic du séjour (US-07) : pathologie du référentiel, statut initial provisoire ou confirmé, note, évaluation d'origine facultative ; séjour inexistant ou clos (404), CSRF ou non médecin (403), pathologie déjà diagnostiquée (409), saisie invalide (422) ; trace `creation`. |
+| `POST /diagnoses/status` | Changement de statut d'un diagnostic (champ `id`) parmi les transitions admises (`EpisodeDiagnosis::TRANSITIONS`, 422 sinon) ; trace `status` (ancien → nouveau). |
+| `POST /diagnoses/delete` | Retrait d'un diagnostic (suppression logique RG10, motif facultatif) ; la pathologie peut être diagnostiquée de nouveau ; trace `suppression`. |
+| `GET /diagnoses/suggested-protocols?idEpisodeOfCare=` | Protocoles (`PlanDefinition` actifs) des pathologies dont le diagnostic est provisoire ou confirmé (JSON) ; aussi proposés dans l'écran B3 (encart « Protocoles de soins suggérés »). |
 | `GET /care-plans?idEpisodeOfCare=` | Prescriptions du séjour (statut de validation RG5, période, note, allergène signalé). |
 | `GET /care-plans/new?idEpisodeOfCare=`, `POST /care-plans/create?idEpisodeOfCare=` | Nouvelle prescription (écran B3) ; l'enregistrement (CSRF, auth. factice du prescripteur) planifie aussi ses soins. |
 | `POST /care-plans/validate?idEpisodeOfCare=` | Validation d'une ordonnance par un médecin habilité (RG5, CSRF, auth. factice). |
@@ -76,7 +85,8 @@ Toute autre adresse : page 404 (`View::error()`).
 ## Modèle de données
 
 Diagramme tiré de `database/schema.sql` (branche `main` du 2026-11-04, plus les tables des évaluations patient du
-sprint 1, migration `2026-11-18-evaluations-patient.sql`) : 24 tables, 37 clés étrangères.
+sprint 1, migration `2026-11-18-evaluations-patient.sql`, et les observations complémentaires du sprint 5,
+migration `2026-12-07-observations-complementaires.sql`) : 25 tables, 39 clés étrangères.
 
 ```mermaid
 classDiagram
@@ -323,6 +333,16 @@ class ShockRoomAssessment {
 	CHECK [issScore IS NULL OR issScore BETWEEN 0 AND 75]
 	CHECK [durées SMUR et déchocage, cristalloïdes >= 0]
 }
+class ClinicalImpressionNote {
+	*idClinicalImpressionNote VARCHAR[20]
+	#idClinicalImpression VARCHAR[20] NOT NULL
+	#idPractitioner VARCHAR[20] NOT NULL
+	kind VARCHAR[20] NOT NULL
+	text TEXT NOT NULL
+	recordedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+	removedAt DATETIME NULL
+	CHECK [kind IN ANALYSIS_RESULT, TREATMENT_RESPONSE, OTHER]
+}
 class EpisodeDiagnosis {
 	*idEpisodeDiagnosis VARCHAR[20]
 	#idEpisodeOfCare VARCHAR[20] NOT NULL
@@ -459,6 +479,8 @@ ClinicalImpression --> EpisodeOfCare
 ClinicalImpression --> Practitioner
 ClinicalObservation --> ClinicalImpression
 ShockRoomAssessment --> ClinicalImpression
+ClinicalImpressionNote --> ClinicalImpression
+ClinicalImpressionNote --> Practitioner
 EpisodeDiagnosis --> EpisodeOfCare
 EpisodeDiagnosis --> ClinicalImpression
 EpisodeDiagnosis --> Pathology
@@ -486,7 +508,8 @@ actif d'un médicament (alerte allergie), `PlanDefinition` = protocole (groupe d
 d'une rotation avec ses soignants (`CareTeamMember`) et ses patients (`CareTeamPatient`), `AuditEvent` = journal des
 modifications. Évaluations patient (sprint 1, modèle v2 du sprint 2) : `ClinicalImpression` = évaluation médicale
 d'un séjour par un médecin (classique `STANDARD` ou déchocage `SHOCK_ROOM`, un seul bilan de déchocage actif par
-séjour grâce à `shockRoomKey`), `ClinicalObservation` = fiche de suivi d'un système (les sept de l'évaluation
+séjour grâce à `shockRoomKey`), `ClinicalImpressionNote` = observation complémentaire ajoutée après coup à une
+évaluation (retour d'analyses, réaction au traitement ; sprint 5), `ClinicalObservation` = fiche de suivi d'un système (les sept de l'évaluation
 classique : sédation, neurologique, cardiovasculaire, hémodynamique, respiratoire, abdominal, uro-rénal, puis les
 volets complémentaires cutané, ostéo-articulaire, métabolique, infectieux, dépistage BMR, biologie anormale),
 `ShockRoomAssessment` = bilan de déchocage (au plus un par évaluation), `EpisodeDiagnosis` = diagnostic du séjour
@@ -632,8 +655,23 @@ classDiagram
         -?DateTimeImmutable removedAt
         -ClinicalObservation[] observations
         -?ShockRoomAssessment shockRoomAssessment
+        -ClinicalImpressionNote[] notes
+        +getNotes() array
         +isShockRoom() bool
         +isRemoved() bool
+    }
+    class ClinicalImpressionNote {
+        +KIND_ANALYSIS_RESULT = ANALYSIS_RESULT$
+        +KIND_TREATMENT_RESPONSE = TREATMENT_RESPONSE$
+        +KIND_OTHER = OTHER$
+        +KINDS$
+        -?string idClinicalImpressionNote
+        -string idClinicalImpression
+        -string idPractitioner
+        -string kind
+        -string text
+        -?DateTimeImmutable recordedAt
+        -?DateTimeImmutable removedAt
     }
     class ClinicalObservation {
         +CATEGORY_SEDATION … CATEGORY_URORENAL$
@@ -677,6 +715,11 @@ classDiagram
         +VERIFICATION_CONFIRMED = CONFIRMED$
         +VERIFICATION_REFUTED = REFUTED$
         +VERIFICATION_STATUSES$
+        +STATUS_PROVISIONAL, STATUS_CONFIRMED, STATUS_RESOLVED, STATUS_REFUTED$
+        +STATUSES$
+        +TRANSITIONS$
+        +GUIDING_STATUSES$
+        +columnsFor(status)$ array
         -?string idEpisodeDiagnosis
         -int idEpisodeOfCare
         -string idPathology
@@ -686,6 +729,7 @@ classDiagram
         -?string idClinicalImpression
         -?string note
         -?DateTimeImmutable removedAt
+        +getStatus() string
         +isActive() bool
     }
     class CarePlan {
@@ -843,6 +887,7 @@ classDiagram
     ClinicalImpression "0..*" --> "1" Practitioner : idPractitioner
     ClinicalImpression "1" *-- "0..*" ClinicalObservation : observations
     ClinicalImpression "1" *-- "0..1" ShockRoomAssessment : shockRoomAssessment
+    ClinicalImpression "1" *-- "0..*" ClinicalImpressionNote : notes
     EpisodeDiagnosis "0..*" --> "1" EpisodeOfCare : idEpisodeOfCare
     EpisodeDiagnosis "0..*" --> "0..1" ClinicalImpression : idClinicalImpression
     EpisodeDiagnosis "0..*" --> "1" Pathology : idPathology
@@ -987,16 +1032,25 @@ classDiagram
         +findByClinicalImpression(idClinicalImpression) ?ShockRoomAssessment
         +findByClinicalImpressions(idClinicalImpressions) array
         +insert(assessment, idClinicalImpression) string
-        +update(assessment) bool
+        +update(assessment, expected) bool
+    }
+    class ClinicalImpressionNoteDao {
+        +findByClinicalImpressions(idClinicalImpressions) array
+        +insert(note) string
     }
     class EpisodeDiagnosisDao {
         +findById(idEpisodeDiagnosis) ?EpisodeDiagnosis
+        +findForUpdate(idEpisodeDiagnosis) ?EpisodeDiagnosis
         +findByEpisodeOfCare(idEpisodeOfCare) array
+        +findRemovedByEpisodeOfCare(idEpisodeOfCare) array
         +findByClinicalImpression(idClinicalImpression) array
-        +pathologies() array
         +insert(diagnosis) string
         +updateStatus(idEpisodeDiagnosis, clinicalStatus, verificationStatus, note) bool
-        +markRemoved(idEpisodeDiagnosis) bool
+        +softDelete(idEpisodeDiagnosis) bool
+    }
+    class PathologyDao {
+        +findAll() array
+        +findById(idPathology) ?Pathology
     }
     class Transaction {
         +run(treatment) mixed
@@ -1021,11 +1075,13 @@ classDiagram
     MedicationDao ..> Medication
     ClinicalImpressionDao *-- ClinicalObservationDao
     ClinicalImpressionDao *-- ShockRoomAssessmentDao
+    ClinicalImpressionDao *-- ClinicalImpressionNoteDao
+    ClinicalImpressionNoteDao ..> ClinicalImpressionNote
+    PathologyDao ..> Pathology
     ClinicalImpressionDao ..> ClinicalImpression
     ClinicalObservationDao ..> ClinicalObservation
     ShockRoomAssessmentDao ..> ShockRoomAssessment
     EpisodeDiagnosisDao ..> EpisodeDiagnosis
-    EpisodeDiagnosisDao ..> Pathology
 ```
 
 Évaluations patient (sprint 1, modèle v2 au sprint 2) : `ClinicalImpressionDao` crée lui-même ses deux DAO de fiches
@@ -1195,6 +1251,20 @@ classDiagram
         +toInput(impression)$ array
         +presentSections(impression)$ array
         +headline(impression)$ ?string
+        +update(idClinicalImpression, input) array
+        +softDelete(idClinicalImpression, input) array
+        +editForm(idClinicalImpression, restoreEvent) ?array
+        +normalized(input)$ array
+        +fingerprint(input)$ string
+        +fieldLabel(field)$ string
+        +trailValue(field, value)$ ?string
+    }
+    class DiagnosisService {
+        +create(idEpisodeOfCare, input) string
+        +changeStatus(idEpisodeDiagnosis, input) array
+        +softDelete(idEpisodeDiagnosis, input) array
+        +getSuggestedPlanDefinitions(idEpisodeOfCare) array
+        +forEpisode(idEpisodeOfCare, evaluationLabels) array
     }
 
     PatientRecordService --> EpisodeOfCareDao
@@ -1234,6 +1304,15 @@ classDiagram
     ShockRoomService --> PatientRecordService
     ShockRoomService --> ReferenceDataDao
     ShockRoomService ..> EvaluationRejected : lève
+    DiagnosisService --> EpisodeDiagnosisDao
+    DiagnosisService --> PathologyDao
+    DiagnosisService --> PlanDefinitionDao
+    DiagnosisService --> ClinicalImpressionDao
+    DiagnosisService --> AuditEventDao
+    DiagnosisService --> Transaction
+    DiagnosisService --> PatientRecordService
+    DiagnosisService --> ReferenceDataDao
+    DiagnosisService ..> EvaluationRejected : lève
 ```
 
 `EvaluationService` (sprint 2, UC1) : `validate()` est pure (horloge injectée) et renvoie les erreurs indexées par nom
@@ -1267,6 +1346,30 @@ factice (422), puis écrit l'évaluation `SHOCK_ROOM`, son `ShockRoomAssessment`
 simultanées) est aussi rendue en 409. Le bilan lésionnel est saisi région par région (`lesions[…]`,
 `ShockRoomAssessment::LESION_REGIONS`) et stocké dans le JSON `lesionDetails`. `presentSections()` et `headline()`
 servent à `EvaluationService::present()` pour afficher le bilan dans l'historique (UC6).
+
+Sprint 5 (UC7, UC8) : `editForm()` pré-remplit le formulaire (`toInput()`) avec l'empreinte `version`
+(`fingerprint()` : SHA-256 de `normalized()`, qui réécrit les nombres pour que « 13.2 » et « 13,2 » soient la même
+valeur). `update()` contrôle droits et saisie comme la création, puis, dans une transaction : relecture verrouillée,
+comparaison des empreintes (409), champs modifiés (aucun : 422), `ClinicalImpressionDao::update()` si un champ de
+l'évaluation a changé et `updateShockRoomAssessment()` si un champ du bilan a changé, chacun avec la clause
+optimiste (`<=>`, `JSON_EQUALS` pour `lesionDetails`), puis une trace par champ (`field` = nom du champ du
+formulaire, ex. `lesions[head]`). `softDelete()` retire l'évaluation (`removedAt`, le bilan la suit) : la colonne
+générée `shockRoomKey` passe à NULL et libère la place d'un nouveau bilan.
+
+Retours PO du 02/12/2026 (`EvaluationService`) : `removedHistory()` (évaluations supprimées, contenu au moment de la
+suppression : fiches retirées avec elles par `ClinicalObservationDao::findRemovedWithImpressions()`), `restore()`
+(`ClinicalImpressionDao::restore()` rétablit l'évaluation et les fiches retirées avec elle ; 409 si un autre bilan de
+déchocage est actif), `addNote()` (observation complémentaire, table `ClinicalImpressionNote`, HL7
+`ClinicalImpression.note`), `restoredValue()` (« Revenir à cette valeur » : l'ancienne valeur d'une trace est replacée
+dans le formulaire de modification, rien n'est écrit). `presentTrail()` reconnaît la suppression, la restauration et
+les observations, et utilise les libellés du bilan pour un `SHOCK_ROOM`.
+
+`DiagnosisService` (US-07) : diagnostics du séjour (`EpisodeDiagnosis`). Le statut affiché (PROVISIONAL, CONFIRMED,
+RESOLVED, REFUTED) est déduit des deux colonnes du modèle v2 (`clinicalStatus`, `verificationStatus`,
+`EpisodeDiagnosis::getStatus()` / `columnsFor()`) : aucune colonne ajoutée. Changements admis :
+`EpisodeDiagnosis::TRANSITIONS`. Doublon actif sur une pathologie : 409 (contrôle puis contrainte
+`uq_episodediagnosis_pathology`). `getSuggestedPlanDefinitions()` : protocoles actifs des pathologies provisoires ou
+confirmées (`PlanDefinitionDao::findActiveByPathologies()`), injectés par `CarePlanController` dans l'écran B3.
 
 ### Services des prescriptions, de l'agenda et des équipes
 
@@ -1405,12 +1508,23 @@ classDiagram
         +editForm() void
         +update() void
         +delete() void
+        +restore() void
+        +addNote() void
         +readInput(post)$ array
     }
     class ShockRoomController {
         +newForm() void
         +create() void
+        +editForm() void
+        +update() void
+        +delete() void
         +readInput(post)$ array
+    }
+    class DiagnosisController {
+        +create() void
+        +status() void
+        +delete() void
+        +suggestedProtocols() void
     }
 
     PatientController --> AdmissionService
@@ -1429,6 +1543,9 @@ classDiagram
     EpisodeOfCareController --> EvaluationService
     EvaluationController --> EvaluationService
     ShockRoomController --> ShockRoomService
+    DiagnosisController --> DiagnosisService
+    EpisodeOfCareController --> DiagnosisService
+    CarePlanController --> DiagnosisService
     RecordController --> RecordEditService
     RecordController --> RecordSectionService
     CarePlanController --> CarePlanService
@@ -1524,8 +1641,19 @@ classDiagram
   déchocage » remplacé par un lien vers le bilan existant, 409 sinon. Aucune modification de schéma : le modèle v2
   avait déjà toutes les colonnes. « Histoire de la maladie » va dans `ClinicalImpression.description`,
   « Conclusion » dans `summary`, « Orientation post déchocage » dans `orientation`. Les antécédents et le traitement
-  en cours sont rappelés en lecture seule depuis le dossier. Modification (UC7) et suppression (UC8) : sprint
-  suivant.
+  en cours sont rappelés en lecture seule depuis le dossier.
+- **Bilan de déchocage, modification et suppression** (sprint 5, US-04, 2026-12-07) : mêmes mécanismes que l'UC4 /
+  l'UC5 (empreinte de version, clause optimiste, une trace par champ, suppression logique). Aucune colonne de
+  version ajoutée. Le médecin signataire ne change pas ; le médecin qui modifie signe les traces.
+- **Retours PO du 02/12/2026** : une suppression reste visible (journal « Évaluations supprimées », diagnostics
+  retirés) et peut être annulée (restauration, tracée) ; « Revenir à cette valeur » depuis le suivi ouvre le
+  formulaire avec l'ancienne valeur, sans rien écrire. Observations complémentaires : nouvelle table
+  `ClinicalImpressionNote` (migration `2026-12-07-observations-complementaires.sql`) plutôt qu'une modification de
+  l'évaluation, pour garder intact ce qui a été conclu à l'instant de l'examen.
+- **Diagnostics du séjour** (sprint 5, US-07) : les quatre statuts du backlog sont une vue des deux colonnes FHIR du
+  modèle v2 (pas de nouvelle colonne). Un diagnostic se pose depuis le bloc du dossier ou depuis une évaluation
+  (`idClinicalImpression`) ; il est rappelé dans la conclusion de cette évaluation. Les protocoles suggérés sont
+  proposés dans l'écran B3 (« Appliquer » choisit le protocole dans les listes, rien n'est ajouté avant « OK »).
 - **Schéma** : toute modification se fait dans `schema.sql` (base recréée) ; les fichiers `migrations/` mettent à
   jour une base existante, dans l'ordre de leurs noms, et se rejouent sans erreur.
 
@@ -1568,7 +1696,12 @@ Les acronymes et les termes techniques ou métier employés dans ce document.
 | Déchocage | Salle d'accueil des urgences vitales (polytraumatisé, choc) où le patient est stabilisé à son arrivée. Une évaluation de type déchocage (`ClinicalImpression::KIND_SHOCK_ROOM`) porte un bilan de déchocage. |
 | Déclaration du décès | Action réservée à un médecin (authentification factice) : le patient est marqué décédé, le séjour en cours se termine à l'heure du décès et ses soins encore prévus sont annulés (`POST /sejour/deces`). |
 | DER | Dépense énergétique au repos : besoin calorique quotidien du patient (kcal/j), corrigé par un niveau d'agression (facteur correctif, 1 = aucune agression). Calculée, jamais saisie : DER de base de Harris et Benedict révisée (Roza et Shizgal, 1984 ; sexe, âge, poids, taille du séjour) × niveau d'agression. Champs `restingEnergyExpenditure` et `aggressionFactor` de l'évaluation. |
-| Diagnostic du séjour | Pathologie du référentiel pendant un séjour (table `EpisodeDiagnosis`, HL7 FHIR Encounter.diagnosis / Condition), éventuellement posée lors d'une évaluation. Deux statuts : clinique (`ACTIVE` en cours, `RESOLVED` résolue) et de vérification (`PROVISIONAL` suspecté, `CONFIRMED` confirmé, `REFUTED` écarté). Une pathologie n'a qu'un diagnostic actif par séjour. |
+| Diagnostic du séjour | Pathologie du référentiel pendant un séjour (table `EpisodeDiagnosis`, HL7 FHIR Encounter.diagnosis / Condition), éventuellement posée lors d'une évaluation. Deux statuts : clinique (`ACTIVE` en cours, `RESOLVED` résolue) et de vérification (`PROVISIONAL` suspecté, `CONFIRMED` confirmé, `REFUTED` écarté). Une pathologie n'a qu'un diagnostic actif par séjour. Statut affiché (sprint 5) : Provisoire, Confirmé, Résolu ou Écarté, déduit des deux colonnes (`EpisodeDiagnosis::getStatus()`). |
+| Journal des évaluations supprimées | Liste repliée en bas de la section « Évaluations et suivi » : évaluations supprimées logiquement, en lecture seule, avec leur suivi, et le bouton « Restaurer… ». |
+| Observation complémentaire | Note datée et signée ajoutée après coup à une évaluation par un médecin (retour d'analyses, réaction au traitement), sans modifier l'évaluation (table `ClinicalImpressionNote`, HL7 `ClinicalImpression.note`). |
+| Protocole suggéré | Protocole (`PlanDefinition` actif) d'une pathologie dont le diagnostic du séjour est provisoire ou confirmé, proposé dans le dossier et dans l'écran B3. |
+| Restauration | Annulation d'une suppression logique faite par erreur : l'évaluation et les fiches retirées avec elle redeviennent actives ; tracée dans `AuditEvent` (champ `restauration`). |
+| Revenir à cette valeur | Lien du suivi des modifications qui ouvre le formulaire de modification avec l'ancienne valeur d'un champ replacée ; rien n'est écrit avant la validation du médecin. |
 | Diagramme de classes | Schéma des classes du code, de leurs méthodes publiques et de leurs dépendances. |
 | Diagramme entité-association (ER) | Schéma des tables, de leurs colonnes et des clés qui les relient. |
 | DMP | Dossier médical partagé : dossier de santé national d'un patient en France. AURA ne stocke que son identifiant, saisi à la main. |

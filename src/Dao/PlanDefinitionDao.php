@@ -46,6 +46,33 @@ class PlanDefinitionDao
     }
 
     /**
+     * Protocoles actifs (active = TRUE) qui visent l'une de ces pathologies, avec le libellé de leur pathologie,
+     * par pathologie puis par titre : protocoles de soins suggérés par les diagnostics du séjour (US-07). Leurs
+     * lignes ne sont pas lues (voir findById()).
+     *
+     * @param list<string> $idPathologies
+     * @return PlanDefinition[]
+     */
+    public function findActiveByPathologies(array $idPathologies): array
+    {
+        $ids = array_values(array_unique(array_map('strval', $idPathologies)));
+        if ($ids === []) {
+            return [];
+        }
+        $placeholders = implode(', ', array_fill(0, count($ids), '?'));
+        $stmt = $this->pdo->prepare(
+            'SELECT d.idPlanDefinition, d.title, d.idPathology, d.active, p.label
+             FROM PlanDefinition d
+             JOIN Pathology p ON p.idPathology = d.idPathology
+             WHERE d.active = TRUE AND d.idPathology IN (' . $placeholders . ')
+             ORDER BY p.label, d.title'
+        );
+        $stmt->execute($ids);
+
+        return array_map(fn(array $r) => $this->mapToPlanDefinition($r, []), $stmt->fetchAll(PDO::FETCH_ASSOC));
+    }
+
+    /**
      * Un protocole avec ses lignes, par décalage de début puis par identifiant (tri texte du
      * VARCHAR). Un protocole retiré est lu lui aussi : c'est à l'appelant de refuser de l'appliquer.
      *

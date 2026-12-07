@@ -41,23 +41,25 @@ final class ShockRoomHistoryHttpTest extends HttpTestCase
             self::assertStringContainsString('Bloc opératoire', $body, 'orientation post déchocage');
 
             self::assertStringContainsString('href="/evaluations/edit?id=' . $standard . '"', $body);
-            self::assertStringNotContainsString(
-                'href="/evaluations/edit?id=' . $shockRoom . '"',
+            self::assertStringContainsString(
+                'href="/evaluations/shock-room/edit?id=' . $shockRoom . '"',
                 $body,
-                'UC7 à venir'
+                'Modifier le bilan (UC7)'
             );
-            self::assertStringNotContainsString(
-                'name="id" value="' . $shockRoom . '"',
-                $body,
-                'pas de suppression (UC8 à venir)'
-            );
+            self::assertStringNotContainsString('href="/evaluations/edit?id=' . $shockRoom . '"', $body);
+            self::assertStringContainsString('action="/evaluations/shock-room/delete"', $body, 'Supprimer (UC8)');
             self::assertStringContainsString('Bilan de déchocage saisi', $body, 'un seul bilan actif par séjour');
 
             $this->pdo()->prepare(
                 'UPDATE ClinicalImpression SET removedAt = CURRENT_TIMESTAMP WHERE idClinicalImpression = ?'
             )->execute([$shockRoom]);
-            $after = $this->get('/sejour?id=1')->body;
-            self::assertStringNotContainsString('Zzshockhist laparotomie', $after, 'bilan supprimé masqué');
+            [$after, $journal] = explode(
+                'id="titre-evaluations-supprimees"',
+                $this->get('/sejour?id=1')->body,
+                2
+            ) + [1 => ''];
+            self::assertStringNotContainsString('Zzshockhist laparotomie', $after, 'bilan supprimé hors historique');
+            self::assertStringContainsString('Zzshockhist laparotomie', $journal, 'journal des suppressions');
             self::assertStringContainsString('href="/evaluations/shock-room/new?idEpisodeOfCare=1"', $after);
         } finally {
             $this->deleteEvaluations('Zzshockhist');

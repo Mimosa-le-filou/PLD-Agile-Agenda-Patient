@@ -89,6 +89,57 @@ class ClinicalObservationDao
     }
 
     /**
+     * Fiches retirées AVEC leur évaluation (removedAt de la fiche au moins égal à celui de l'évaluation), pour
+     * des évaluations supprimées logiquement : contenu de l'évaluation au moment de sa suppression (journal des
+     * évaluations supprimées, retour PO du 02/12/2026). Les fiches retirées plus tôt, lors d'une modification
+     * (UC4), n'en font pas partie. Groupées par évaluation, dans l'ordre des systèmes de l'écran.
+     *
+     * @param list<string> $idClinicalImpressions
+     * @return array<string, ClinicalObservation[]> idClinicalImpression => fiches
+     */
+    public function findRemovedWithImpressions(array $idClinicalImpressions): array
+    {
+        $grouped = array_fill_keys(array_map('strval', $idClinicalImpressions), []);
+        if ($grouped === []) {
+            return [];
+        }
+        $placeholders = implode(', ', array_fill(0, count($grouped), '?'));
+        $stmt = $this->pdo->prepare(
+            'SELECT o.idClinicalObservation, o.idClinicalImpression, o.category, o.valueCodeableConcept, o.note,
+                    o.interpretation, o.effectiveDateTime, o.removedAt
+             FROM ClinicalObservation o
+             JOIN ClinicalImpression c ON c.idClinicalImpression = o.idClinicalImpression
+             WHERE o.idClinicalImpression IN (' . $placeholders . ')
+               AND c.removedAt IS NOT NULL AND o.removedAt >= c.removedAt
+             ORDER BY ' . self::categoryOrder('o.') . ', CAST(o.idClinicalObservation AS UNSIGNED)'
+        );
+        $stmt->execute(array_keys($grouped));
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $grouped[(string) $r['idClinicalImpression']][] = $this->map($r);
+        }
+
+        return $grouped;
+    }
+
+    /**
+     * Rétablit les fiches retirées avec leur évaluation supprimée (restauration, retour PO du 02/12/2026) : à
+     * appeler AVANT de rétablir l'évaluation, dont le removedAt sert de repère. Les fiches retirées plus tôt (UC4)
+     * restent retirées. Renvoie le nombre de fiches rétablies.
+     */
+    public function restoreWithImpression(string $idClinicalImpression): int
+    {
+        $stmt = $this->pdo->prepare(
+            'UPDATE ClinicalObservation o
+             JOIN ClinicalImpression c ON c.idClinicalImpression = o.idClinicalImpression
+             SET o.removedAt = NULL
+             WHERE o.idClinicalImpression = :id AND c.removedAt IS NOT NULL AND o.removedAt >= c.removedAt'
+        );
+        $stmt->execute(['id' => $idClinicalImpression]);
+
+        return $stmt->rowCount();
+    }
+
+    /**
      * Enregistre une fiche et renvoie son identifiant. $idClinicalImpression remplace celui de la fiche : c'est
      * ainsi que ClinicalImpressionDao::insert() rattache les fiches construites avant l'évaluation.
      *
@@ -267,9 +318,10 @@ class ClinicalObservationDao
      * Ordre d'affichage des systèmes, celui de l'écran (ClinicalObservation::CATEGORIES) : FIELD(category, …).
      * Les codes viennent d'une constante, jamais de la requête.
      */
-    private static function categoryOrder(): string
+    private static function categoryOrder(string $alias = ''): string
     {
-        return "FIELD(category, '" . implode("', '", array_keys(ClinicalObservation::CATEGORIES)) . "')";
+        return 'FIELD(' . $alias . "category, '" . implode("', '", array_keys(ClinicalObservation::CATEGORIES))
+            . "')";
     }
 
     /** @param array<string, ?string> $r ligne aux colonnes de COLUMNS */

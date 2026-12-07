@@ -1,4 +1,5 @@
-// Suppression logique d'une évaluation depuis le dossier du séjour (UC5, components/evaluation_history.php) :
+// Suppression logique d'une évaluation (UC5) ou d'un bilan de déchocage (UC8) depuis le dossier du séjour
+// (components/evaluation_history.php ; l'adresse d'envoi est l'attribut action du formulaire de la carte) :
 // - « Supprimer… » ouvre une fenêtre modale de confirmation (le formulaire de la carte y est déplacé, puis remis
 //   en place à la fermeture) qui demande l'authentification FACTICE du médecin et un motif facultatif ;
 // - « Confirmer la suppression » envoie POST /evaluations/delete en AJAX : corps FormData (id, idPractitioner,
@@ -139,6 +140,12 @@
             if (data && data.ok) {
                 close();
                 removeCard(data.id, data.message);
+                // Puis le dossier est rechargé : l'évaluation rejoint « Évaluations supprimées » (retour PO) et,
+                // pour un bilan de déchocage, le bouton de création redevient disponible (UC8).
+                if (data.idEpisodeOfCare) {
+                    window.location.assign(`/sejour?id=${encodeURIComponent(data.idEpisodeOfCare)}`
+                        + `&evaluationRemoved=${encodeURIComponent(data.id)}#titre-evaluations`);
+                }
                 return;
             }
             if (status === 404 && data) {

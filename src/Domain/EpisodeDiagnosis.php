@@ -43,6 +43,57 @@ final class EpisodeDiagnosis
         self::VERIFICATION_REFUTED => 'Écarté',
     ];
 
+    /**
+     * Statut affiché d'un diagnostic (US-07), combinaison des deux colonnes :
+     *  - PROVISIONAL : pathologie en cours, diagnostic évoqué (ACTIVE + PROVISIONAL) ;
+     *  - CONFIRMED : pathologie en cours, diagnostic établi (ACTIVE + CONFIRMED) ;
+     *  - RESOLVED : diagnostic établi, pathologie résolue pendant le séjour (RESOLVED + CONFIRMED) ;
+     *  - REFUTED : diagnostic écarté (verificationStatus REFUTED, quel que soit clinicalStatus).
+     */
+    public const STATUS_PROVISIONAL = 'PROVISIONAL';
+    public const STATUS_CONFIRMED = 'CONFIRMED';
+    public const STATUS_RESOLVED = 'RESOLVED';
+    public const STATUS_REFUTED = 'REFUTED';
+
+    /** Statut affiché => libellé. */
+    public const STATUSES = [
+        self::STATUS_PROVISIONAL => 'Provisoire',
+        self::STATUS_CONFIRMED => 'Confirmé',
+        self::STATUS_RESOLVED => 'Résolu',
+        self::STATUS_REFUTED => 'Écarté',
+    ];
+
+    /**
+     * Changements de statut admis (US-07) : statut actuel => statuts possibles. Un diagnostic provisoire
+     * est confirmé ou écarté ; un diagnostic confirmé est résolu, écarté, ou ramené à provisoire
+     * (correction) ; une pathologie résolue peut redevenir en cours (récidive) ; un diagnostic écarté peut
+     * être réévoqué.
+     */
+    public const TRANSITIONS = [
+        self::STATUS_PROVISIONAL => [self::STATUS_CONFIRMED, self::STATUS_REFUTED],
+        self::STATUS_CONFIRMED => [self::STATUS_RESOLVED, self::STATUS_REFUTED, self::STATUS_PROVISIONAL],
+        self::STATUS_RESOLVED => [self::STATUS_CONFIRMED],
+        self::STATUS_REFUTED => [self::STATUS_PROVISIONAL],
+    ];
+
+    /** Statuts qui guident la prescription : pathologie en cours, diagnostic évoqué ou établi. */
+    public const GUIDING_STATUSES = [self::STATUS_PROVISIONAL, self::STATUS_CONFIRMED];
+
+    /**
+     * Colonnes (clinicalStatus, verificationStatus) d'un statut affiché.
+     *
+     * @return array{0: string, 1: string}
+     */
+    public static function columnsFor(string $status): array
+    {
+        return match ($status) {
+            self::STATUS_CONFIRMED => [self::CLINICAL_ACTIVE, self::VERIFICATION_CONFIRMED],
+            self::STATUS_RESOLVED => [self::CLINICAL_RESOLVED, self::VERIFICATION_CONFIRMED],
+            self::STATUS_REFUTED => [self::CLINICAL_ACTIVE, self::VERIFICATION_REFUTED],
+            default => [self::CLINICAL_ACTIVE, self::VERIFICATION_PROVISIONAL],
+        };
+    }
+
     public function __construct(
         private ?string $idEpisodeDiagnosis,
         private int $idEpisodeOfCare,
@@ -105,6 +156,17 @@ final class EpisodeDiagnosis
     public function getRemovedAt(): ?DateTimeImmutable
     {
         return $this->removedAt;
+    }
+
+    /** Statut affiché (clé de STATUSES), déduit des deux colonnes. */
+    public function getStatus(): string
+    {
+        return match (true) {
+            $this->verificationStatus === self::VERIFICATION_REFUTED => self::STATUS_REFUTED,
+            $this->clinicalStatus === self::CLINICAL_RESOLVED => self::STATUS_RESOLVED,
+            $this->verificationStatus === self::VERIFICATION_CONFIRMED => self::STATUS_CONFIRMED,
+            default => self::STATUS_PROVISIONAL,
+        };
     }
 
     /** Pathologie en cours : non résolue, diagnostic non écarté et non retiré. */

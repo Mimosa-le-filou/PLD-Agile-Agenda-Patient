@@ -33,6 +33,8 @@ use Aura\Service\CarePlanService;
  *      [] par défaut
  * @var int $noteMaxLength longueur maximale de la note (CarePlanService::NOTE_MAX_LENGTH par défaut)
  * @var string $csrfToken jeton CSRF de la session (formulaires d'enregistrement et de validation)
+ * @var ?list<array{idPlanDefinition: string, title: string, pathology: string, statusLabel: string}>
+ *      $suggestedProtocols protocoles suggérés par les diagnostics du séjour (US-07) ; null : encart masqué
  */
 
 // Données des listes en cascade, lues par public/js/care-plan.js. JSON_FORCE_OBJECT : toujours des
@@ -96,6 +98,37 @@ $medicationParams = [
     <?php endif; ?>
     <?php if ($validatedCarePlanId !== null) : ?>
         <p class="b3-success" role="status">Ordonnance n° <?= View::e($validatedCarePlanId) ?> validée.</p>
+    <?php endif; ?>
+
+    <?php /* Protocoles de soins suggérés (US-07) par les diagnostics provisoires ou confirmés du séjour :
+             « Appliquer » choisit le protocole dans les listes (care-plan.js), comme une saisie à la main. */ ?>
+    <?php if (($suggestedProtocols ?? null) !== null) : ?>
+        <div class="suggested-protocols suggested-protocols--b3" id="suggested-protocols"
+             aria-labelledby="titre-protocoles-suggeres">
+            <h2 id="titre-protocoles-suggeres">Protocoles de soins suggérés</h2>
+            <?php if ($suggestedProtocols === []) : ?>
+                <p class="suggested-protocols__empty">Aucun protocole suggéré : aucun diagnostic provisoire ou
+                    confirmé du séjour ne correspond à un protocole.
+                    <a href="/sejour?id=<?= View::e($idEpisodeOfCare) ?>#titre-diagnostics">Diagnostics du
+                        séjour</a></p>
+            <?php else : ?>
+                <p class="suggested-protocols__help">D'après les diagnostics du séjour. Le protocole s'ajoute à
+                    l'ordonnance en cours, ligne par ligne, et reste modifiable avant l'enregistrement.</p>
+                <ul>
+                    <?php foreach ($suggestedProtocols as $protocol) : ?>
+                        <li>
+                            <span><strong><?= View::e($protocol['title']) ?></strong>
+                                <span class="suggested-protocols__why">— <?= View::e($protocol['pathology']) ?>
+                                    (diagnostic <?= View::e(mb_strtolower($protocol['statusLabel'])) ?>)</span></span>
+                            <button type="button" class="button button--secondary"
+                                    data-suggested-protocol="<?= View::e($protocol['idPlanDefinition']) ?>">
+                                Appliquer<span class="sr-only"> le protocole <?= View::e($protocol['title']) ?></span>
+                            </button>
+                        </li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php endif; ?>
+        </div>
     <?php endif; ?>
 
     <div class="b3-body">

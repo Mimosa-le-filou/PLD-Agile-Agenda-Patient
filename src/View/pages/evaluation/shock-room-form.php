@@ -29,11 +29,22 @@ use Aura\Service\ShockRoomService;
  * @var array<string, string> $errors erreurs par nom de champ, [] par défaut
  * @var string $formError erreur hors champ, '' par défaut
  * @var string $csrfToken jeton CSRF de la session
+ * @var ?array<string, mixed> $evaluation bilan modifié (UC7, ShockRoomService::editForm()) : id, version,
+ *      initialValues, practitioner, effectiveDateTime, recordedAt ; null en création
+ * @var bool $conflict réaffichage après un conflit d'édition (409, sans JavaScript)
+ * @var ?array<string, string> $restored valeur reprise depuis le suivi des modifications (retour PO), null sinon
+ * @var ?string $restoreError valeur demandée qui ne peut pas être reprise, null sinon
  */
 $errors = $errors ?? [];
 $formError = $formError ?? '';
 $reminders = $reminders ?? [];
+$evaluation = $evaluation ?? null;
+$conflict = $conflict ?? false;
+$restored = $restored ?? null;
+$restoreError = $restoreError ?? null;
+$isEdit = $evaluation !== null;
 $recordUrl = '/sejour?id=' . $idEpisodeOfCare;
+$editUrl = $isEdit ? '/evaluations/shock-room/edit?id=' . $evaluation['id'] : '';
 $fields = ShockRoomService::formFields();
 
 // Valeur saisie d'un champ : « glasgowScore » ou région « lesions[head] ».
@@ -125,7 +136,9 @@ foreach (ShockRoomService::SECTIONS as $id => $section) {
     ['label' => 'Patients', 'href' => '/patients'],
     ['label' => 'Séjour n° ' . $banner['episodeNumber'], 'href' => $recordUrl],
     ['label' => 'Évaluations et suivi', 'href' => $recordUrl . '#titre-evaluations'],
-    ['label' => 'Nouveau bilan de déchocage'],
+    ['label' => $isEdit
+        ? 'Modifier le bilan de déchocage du ' . $evaluation['effectiveDateTime']
+        : 'Nouveau bilan de déchocage'],
 ]]) ?>
 
 <div class="record-layout">
@@ -147,16 +160,43 @@ foreach (ShockRoomService::SECTIONS as $id => $section) {
 
 <section class="evaluation-form evaluation-form--shock-room">
     <div class="page-header">
-        <h1 class="form-title">Nouveau bilan de déchocage</h1>
-        <p class="page-subtitle">Bilan spécialisé · admission en urgence vitale après SMUR / SAMU</p>
+        <?php if ($isEdit) : ?>
+            <h1 class="form-title">Modifier le bilan de déchocage</h1>
+            <p class="page-subtitle">Bilan du <?= View::e($evaluation['effectiveDateTime']) ?>
+                par <?= View::e($evaluation['practitioner']) ?><?= $evaluation['recordedAt'] !== null
+                    ? ', saisi le ' . View::e($evaluation['recordedAt'])
+                    : '' ?></p>
+        <?php else : ?>
+            <h1 class="form-title">Nouveau bilan de déchocage</h1>
+            <p class="page-subtitle">Bilan spécialisé · admission en urgence vitale après SMUR / SAMU</p>
+        <?php endif; ?>
     </div>
 
-    <?php /* Bilan déjà actif sur le séjour (409, une seule fiche par séjour) : rempli par evaluation-form.js. */ ?>
-    <div class="evaluation-conflict" role="alert" data-evaluation-conflict hidden>
-        <p><strong>Bilan déjà enregistré.</strong> <?= View::e(ShockRoomService::CONFLICT_MESSAGE) ?></p>
-        <p><a class="button" href="<?= View::e($recordUrl) ?>#titre-evaluations" data-evaluation-conflict-link>Voir
-            le bilan de déchocage existant</a></p>
-    </div>
+    <?php if ($isEdit) : ?>
+        <p class="evaluation-form__edit-notice">
+            <?= View::render('components/icon', ['name' => 'info']) ?>
+            Complétez le bilan (compte-rendu de scanner, avis chirurgical…) ou corrigez une saisie. Chaque champ
+            modifié est tracé (ancienne et nouvelle valeur) au nom du médecin qui valide ; le médecin signataire du
+            bilan ne change pas. Si un autre praticien modifie le bilan pendant votre saisie, l'enregistrement est
+            refusé et vous serez invité à recharger les données à jour.
+        </p>
+        <?= View::render('components/restored_value', [
+            'restored' => $restored, 'restoreError' => $restoreError,
+        ]) ?>
+        <?php /* Conflit d'édition (409) réaffiché sans JavaScript ; avec, evaluation-form.js montre ce bloc. */ ?>
+        <div class="evaluation-conflict" role="alert" data-evaluation-conflict<?= $conflict ? '' : ' hidden' ?>>
+            <p><strong>Conflit de modification.</strong> <?= View::e(ShockRoomService::EDIT_CONFLICT_MESSAGE) ?></p>
+            <p><a class="button" href="<?= View::e($editUrl) ?>">Recharger les données à jour</a></p>
+        </div>
+    <?php else : ?>
+        <?php /* Bilan déjà actif sur le séjour (409, une seule fiche par séjour) : rempli par
+                 evaluation-form.js. */ ?>
+        <div class="evaluation-conflict" role="alert" data-evaluation-conflict hidden>
+            <p><strong>Bilan déjà enregistré.</strong> <?= View::e(ShockRoomService::CONFLICT_MESSAGE) ?></p>
+            <p><a class="button" href="<?= View::e($recordUrl) ?>#titre-evaluations" data-evaluation-conflict-link>Voir
+                le bilan de déchocage existant</a></p>
+        </div>
+    <?php endif; ?>
     <?php /* Récapitulatif des erreurs 422 (rempli par evaluation-form.js) : un lien par champ à corriger. */ ?>
     <div class="evaluation-errors" role="alert" tabindex="-1" data-evaluation-errors hidden></div>
     <div class="evaluation-form__required" id="evaluation-required-rules">
@@ -180,8 +220,21 @@ foreach (ShockRoomService::SECTIONS as $id => $section) {
 
     <form id="evaluation-form" class="evaluation-form__form" method="post" data-ajax data-evaluation-form
           data-subject="Le bilan de déchocage"
-          action="/evaluations/shock-room/create?idEpisodeOfCare=<?= View::e($idEpisodeOfCare) ?>">
+          action="<?= $isEdit
+              ? '/evaluations/shock-room/update?id=' . View::e($evaluation['id'])
+              : '/evaluations/shock-room/create?idEpisodeOfCare=' . View::e($idEpisodeOfCare) ?>"
+        <?php if ($isEdit) : ?>
+          data-old="<?= View::e(json_encode(
+              $evaluation['initialValues'],
+              JSON_UNESCAPED_UNICODE | JSON_FORCE_OBJECT
+          )) ?>"
+          data-reload-url="<?= View::e($editUrl) ?>"
+        <?php endif; ?>>
         <input type="hidden" name="csrf" value="<?= View::e($csrfToken) ?>">
+        <?php if ($isEdit) : ?>
+            <?php /* Empreinte des valeurs affichées : comparée par le serveur à l'enregistrement (409). */ ?>
+            <input type="hidden" name="version" value="<?= View::e($evaluation['version']) ?>">
+        <?php endif; ?>
 
         <?php foreach ($sections as $number => $section) : ?>
             <details class="form-section evaluation-section" id="section-<?= View::e($section['id']) ?>"
@@ -234,7 +287,7 @@ foreach (ShockRoomService::SECTIONS as $id => $section) {
                  avec, evaluation-form.js le place dans une fenêtre modale ouverte par « Valider le bilan ». */ ?>
         <fieldset class="evaluation-auth" id="evaluation-auth" data-evaluation-auth>
             <legend class="evaluation-auth__title" id="evaluation-auth-title">
-                Enregistrer le bilan de déchocage
+                <?= $isEdit ? 'Enregistrer les modifications du bilan' : 'Enregistrer le bilan de déchocage' ?>
             </legend>
             <p class="evaluation-auth__summary">Vérifiez le patient et identifiez le médecin qui valide le bilan.</p>
             <p class="evaluation-auth__patient">
@@ -243,6 +296,9 @@ foreach (ShockRoomService::SECTIONS as $id => $section) {
                 Bilan de déchocage · arrivée le <span data-evaluation-date><?= View::e(
                     EvaluationService::parseDateTime($value('effectiveDateTime'))?->format('d/m/Y à H:i') ?? ''
                 ) ?></span>
+                <?php if ($isEdit) : ?>
+                    <br><span data-evaluation-changes>Modification du bilan existant</span>
+                <?php endif; ?>
             </p>
             <?= View::render('components/field', ['field' => [
                 'name' => 'idPractitioner', 'id' => 'evaluation-practitioner', 'label' => 'Médecin',
@@ -269,7 +325,9 @@ foreach (ShockRoomService::SECTIONS as $id => $section) {
             <a class="button button--secondary"
                href="<?= View::e($recordUrl) ?>#titre-evaluations">Retour au dossier</a>
             <span class="evaluation-form__hint">Validation médicale requise</span>
-            <button type="submit" data-evaluation-validate>Valider le bilan</button>
+            <button type="submit" data-evaluation-validate><?= $isEdit
+                ? 'Valider les modifications'
+                : 'Valider le bilan' ?></button>
             <?php if ($formError !== '') : ?>
                 <p class="form-error" role="alert"><?= View::e($formError) ?></p>
             <?php endif; ?>

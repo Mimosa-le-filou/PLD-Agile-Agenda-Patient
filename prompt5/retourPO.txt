@@ -1,0 +1,10 @@
+02/12/2026
+Po remarques :
+
+ mettre quelque part que ca a été supprimé, modifié etc pour que le médecin puisse voir ce qui a été fait / modifié etc si erreur il puisse remodifier à partir de l’historique
+
+
+Que s’il y a une suppression ce soit noté dans le suivi de modification
+Diagnostic après une évaluation : relié à une pathologie pour guider le diagnostic pour guider aussi prescription
+Conclusion dans notre bilan 
+Ajouter observation postériori : points d’observations supplémentaires, ex : médecin ajoute après retour d’analyses pour dire ce qu’il en est, aussi pour réaction au traitement —> en gros le médecin peut ajouter ou non ces observations 

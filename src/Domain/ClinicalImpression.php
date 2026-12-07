@@ -54,6 +54,8 @@ final class ClinicalImpression
     /**
      * @param array<string, string> $details compléments structurés (clés de DETAIL_KEYS), [] si aucun
      * @param ClinicalObservation[] $observations fiches de suivi actives, une par système au plus
+     * @param ClinicalImpressionNote[] $notes observations complémentaires ajoutées après l'évaluation, de la plus
+     *        ancienne à la plus récente
      */
     public function __construct(
         private ?string $idClinicalImpression,
@@ -73,7 +75,8 @@ final class ClinicalImpression
         private ?DateTimeImmutable $recordedAt = null,
         private ?DateTimeImmutable $removedAt = null,
         private array $observations = [],
-        private ?ShockRoomAssessment $shockRoomAssessment = null
+        private ?ShockRoomAssessment $shockRoomAssessment = null,
+        private array $notes = []
     ) {
     }
 
@@ -183,6 +186,12 @@ final class ClinicalImpression
     public function getShockRoomAssessment(): ?ShockRoomAssessment
     {
         return $this->shockRoomAssessment;
+    }
+
+    /** @return ClinicalImpressionNote[] observations complémentaires, de la plus ancienne à la plus récente */
+    public function getNotes(): array
+    {
+        return $this->notes;
     }
 
     public function isShockRoom(): bool

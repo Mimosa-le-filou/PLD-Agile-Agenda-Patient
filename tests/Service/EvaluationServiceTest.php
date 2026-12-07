@@ -332,10 +332,17 @@ final class EvaluationServiceTest extends TestCase
         self::assertSame('15/10/2026 à 10:30', $trail[0]['date']);
         self::assertSame('Dr Paul Martin', $trail[0]['author'], 'sans la mention de l\'authentification factice');
         self::assertSame([
-            ['label' => 'Synthèse clinique à l\'admission', 'old' => 'Stable.', 'new' => null],
-            ['label' => 'Neurologique (liste)', 'old' => 'A : éveillé (alert)', 'new' => 'V : répond à la voix'],
+            [
+                'label' => 'Synthèse clinique à l\'admission', 'old' => 'Stable.', 'new' => null,
+                'field' => 'summary', 'idAuditEvent' => 3, 'restorable' => true,
+            ],
+            [
+                'label' => 'Neurologique (liste)', 'old' => 'A : éveillé (alert)', 'new' => 'V : répond à la voix',
+                'field' => 'observations[NEUROLOGICAL][value]', 'idAuditEvent' => 4, 'restorable' => true,
+            ],
         ], $trail[0]['changes'], 'un enregistrement = une entrée, champs dans l\'ordre d\'écriture');
         self::assertSame('1859 kcal/j', $trail[1]['changes'][0]['new']);
+        self::assertFalse($trail[1]['changes'][0]['restorable'], 'la DER est recalculée, pas reprise');
         self::assertSame([], $trail[2]['changes']);
     }
 

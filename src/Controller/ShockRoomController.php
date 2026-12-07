@@ -11,18 +11,23 @@ use Aura\Service\EvaluationRejected;
 use Aura\Service\ShockRoomService;
 
 /**
- * Bilan spécialisé « Déchocage » d'un séjour (UC2, sprint 4) — création seulement :
+ * Bilan spécialisé « Déchocage » d'un séjour (US-04) :
  *  - GET /evaluations/shock-room/new?idEpisodeOfCare=… : formulaire en 4 blocs repliables, bandeau patient
  *    collant (RG2). 400 identifiant invalide, 404 séjour inexistant ou clos, 409 bilan déjà actif sur le séjour
- *    (page qui mène au bilan existant) ;
+ *    (page qui mène au bilan existant) (UC2) ;
  *  - POST /evaluations/shock-room/create?idEpisodeOfCare=… : enregistrement, envoyé en AJAX par form.js après
- *    la fenêtre d'authentification factice du médecin (evaluation-form.js).
+ *    la fenêtre d'authentification factice du médecin (evaluation-form.js) (UC2) ;
+ *  - GET /evaluations/shock-room/edit?id=… : même formulaire, pré-rempli, avec l'empreinte de version ;
+ *    &restore=… reprend l'ancienne valeur d'une trace (« revenir à cette valeur », retour PO) (UC7) ;
+ *  - POST /evaluations/shock-room/update?id=… : modification ; 409 si le bilan a changé depuis l'ouverture (UC7) ;
+ *  - POST /evaluations/shock-room/delete (champ id) : suppression logique depuis le dossier, sans DELETE SQL ;
+ *    libère la place d'un nouveau bilan (UC8).
  *
  * Même fonctionnement que l'évaluation classique (EvaluationController) : jeton CSRF obligatoire (403 sinon),
  * extraction de $_POST en liste blanche, réponses JSON pour form.js — 422 {ok: false, errors} sans perdre la
- * saisie, 409 {ok: false, conflict: true, errors} si un bilan est déjà actif, 403 / 404, 200 {ok: true,
- * redirect} après succès ; sans JavaScript, formulaire réaffiché (422) ou redirection 303.
- * Modification (UC7) et suppression (UC8) : prochain sprint.
+ * saisie, 409 {ok: false, conflict: true, errors} (bilan déjà actif à la création, modification concurrente à
+ * la modification), 403 / 404, 200 {ok: true, redirect} après succès ; sans JavaScript, formulaire réaffiché
+ * (422, 409) ou redirection 303.
  */
 final class ShockRoomController
 {
@@ -89,9 +94,126 @@ final class ShockRoomController
     }
 
     /**
+     * GET /evaluations/shock-room/edit?id=… : formulaire pré-rempli (UC7). &restore=<trace> replace l'ancienne
+     * valeur d'une modification tracée (retour PO). 400 identifiant invalide, 404 bilan inexistant ou supprimé.
+     */
+    public function editForm(): void
+    {
+        $id = self::requestedEvaluation($_GET['id'] ?? null);
+        if ($id === null) {
+            View::error(400, 'Identifiant de bilan manquant ou invalide.');
+            return;
+        }
+        $restore = self::requestedEvaluation($_GET['restore'] ?? null);
+        $form = $this->shockRoomService->editForm($id, $restore === null ? null : (int) $restore);
+        if ($form === null) {
+            View::error(404, sprintf(
+                'Aucun bilan de déchocage actif ne porte l\'identifiant « %s » : il n\'existe pas ou a été '
+                . 'supprimé.',
+                $id
+            ));
+            return;
+        }
+
+        $this->showForm($form, [], '');
+    }
+
+    /**
+     * POST /evaluations/shock-room/update?id=… : mêmes champs que create(), plus « version ». Succès : retour au
+     * dossier, bilan déplié, avec le nombre de champs modifiés. Refus : 403, 404, 409 (conflit, {conflict:
+     * true}), 422.
+     */
+    public function update(): void
+    {
+        $id = self::requestedEvaluation($_GET['id'] ?? null);
+        if ($id === null) {
+            View::error(400, 'Identifiant de bilan manquant ou invalide.');
+            return;
+        }
+        if (!$this->checkCsrf()) {
+            return;
+        }
+
+        $input = self::readInput($_POST);
+        try {
+            $result = $this->shockRoomService->update($id, $input);
+        } catch (EvaluationRejected $e) {
+            $this->respondWithEditErrors($id, $e, $input);
+            return;
+        }
+
+        $destination = sprintf(
+            '/sejour?id=%d&evaluation=%s&modifications=%d#evaluation-%s',
+            $result['idEpisodeOfCare'],
+            $id,
+            $result['changes'],
+            $id
+        );
+        if ($this->expectsJson()) {
+            $this->respondJson(200, ['ok' => true, 'redirect' => $destination]);
+            return;
+        }
+        header('Location: ' . $destination, true, 303);
+    }
+
+    /**
+     * POST /evaluations/shock-room/delete : id, idPractitioner et password (authentification factice), reason
+     * (facultatif), csrf. Suppression logique (UC8) : JSON {ok: true, id, idEpisodeOfCare, message} pour
+     * evaluation-delete.js, qui retire la carte de l'historique ; sans JavaScript, redirection 303 vers le
+     * dossier. Refus : 403 jeton ou praticien, 404 bilan inexistant ou déjà supprimé, 422 médecin ou mot de passe
+     * manquant.
+     */
+    public function delete(): void
+    {
+        if (!$this->checkCsrf()) {
+            return;
+        }
+        $id = self::requestedEvaluation($_POST['id'] ?? null);
+        if ($id === null) {
+            $this->respondWithDeleteError(new EvaluationRejected(
+                [ShockRoomService::FORM_ERROR => 'Identifiant de bilan manquant ou invalide.'],
+                EvaluationRejected::NOT_FOUND
+            ));
+            return;
+        }
+
+        $input = [
+            'idPractitioner' => self::text($_POST['idPractitioner'] ?? null),
+            'password' => is_string($_POST['password'] ?? null) ? $_POST['password'] : '',
+            'reason' => self::text($_POST['reason'] ?? null),
+        ];
+        try {
+            $result = $this->shockRoomService->softDelete($id, $input);
+        } catch (EvaluationRejected $e) {
+            $this->respondWithDeleteError($e);
+            return;
+        }
+
+        $message = sprintf(
+            'Bilan de déchocage du %s supprimé de l\'historique. Il reste conservé et tracé (RG10) ; un nouveau '
+            . 'bilan peut être saisi.',
+            $result['effectiveDateTime']
+        );
+        if ($this->expectsJson()) {
+            $this->respondJson(200, [
+                'ok' => true,
+                'id' => $id,
+                'idEpisodeOfCare' => $result['idEpisodeOfCare'],
+                'message' => $message,
+            ]);
+            return;
+        }
+        header('Location: ' . sprintf(
+            '/sejour?id=%d&evaluationRemoved=%s#titre-evaluations',
+            $result['idEpisodeOfCare'],
+            $id
+        ), true, 303);
+    }
+
+    /**
      * Saisie envoyée par le formulaire : seuls les champs attendus sont gardés (ShockRoomService::FIELDS, une
-     * entrée par région du bilan lésionnel, idPractitioner), une valeur non textuelle compte comme vide. Le mot
-     * de passe est lu tel quel (jamais réaffiché ni tracé).
+     * entrée par région du bilan lésionnel, idPractitioner, version), une valeur non textuelle compte comme vide.
+     * Le mot de passe est lu tel quel (jamais réaffiché ni tracé).
      *
      * @param array<string, mixed> $post
      * @return array<string, mixed>
@@ -99,7 +221,7 @@ final class ShockRoomController
     public static function readInput(array $post): array
     {
         $input = [];
-        foreach ([...array_keys(ShockRoomService::FIELDS), 'idPractitioner'] as $field) {
+        foreach ([...array_keys(ShockRoomService::FIELDS), 'idPractitioner', 'version'] as $field) {
             $input[$field] = self::text($post[$field] ?? null);
         }
         $posted = is_array($post[ShockRoomService::LESIONS] ?? null) ? $post[ShockRoomService::LESIONS] : [];
@@ -131,6 +253,53 @@ final class ShockRoomController
         }
 
         return (int) $value;
+    }
+
+    /** Identifiant d'évaluation (VARCHAR(20) numérique) ; null s'il manque ou est mal formé. */
+    private static function requestedEvaluation(mixed $value): ?string
+    {
+        return is_string($value) && preg_match('/^[1-9][0-9]{0,17}$/', $value) === 1 ? $value : null;
+    }
+
+    /**
+     * Refus d'une modification (UC7) : JSON pour form.js (409 avec conflict: true). Sans JavaScript : formulaire
+     * réaffiché avec la saisie et le message (422 ou 409, en gardant la version envoyée pour ne pas masquer le
+     * conflit), ou page d'erreur (403, 404).
+     *
+     * @param array<string, mixed> $input
+     */
+    private function respondWithEditErrors(string $id, EvaluationRejected $e, array $input): void
+    {
+        $conflict = $e->status === EvaluationRejected::CONFLICT;
+        if ($this->expectsJson()) {
+            $this->respondJson($e->status, ['ok' => false, 'conflict' => $conflict, 'errors' => $e->errors]);
+            return;
+        }
+        $redisplay = $e->status === EvaluationRejected::INVALID || $conflict;
+        $form = $redisplay ? $this->shockRoomService->editForm($id) : null;
+        if ($form === null) {
+            View::error($e->status, $e->getMessage());
+            return;
+        }
+
+        http_response_code($e->status);
+        $input['password'] = '';
+        $form['values'] = $input;
+        $form['evaluation']['version'] = (string) ($input['version'] ?? '');
+        $errors = $e->errors;
+        $formError = $errors[ShockRoomService::FORM_ERROR] ?? '';
+        unset($errors[ShockRoomService::FORM_ERROR]);
+        $this->showForm($form + ['conflict' => $conflict], $errors, $formError);
+    }
+
+    /** Refus d'une suppression : JSON pour evaluation-delete.js ; sans JavaScript, page d'erreur. */
+    private function respondWithDeleteError(EvaluationRejected $e): void
+    {
+        if ($this->expectsJson()) {
+            $this->respondJson($e->status, ['ok' => false, 'errors' => $e->errors]);
+            return;
+        }
+        View::error($e->status, $e->getMessage());
     }
 
     /** Jeton CSRF du formulaire (champ « csrf ») ; sinon 403 (JSON pour form.js) et false. */
@@ -206,7 +375,10 @@ final class ShockRoomController
             self::FORM_VIEW,
             $form + ['errors' => $errors, 'formError' => $formError, 'csrfToken' => Csrf::token()],
             sprintf(
-                'AURA - Nouveau bilan de déchocage - %s %s, séjour %s',
+                'AURA - %s - %s %s, séjour %s',
+                ($form['evaluation'] ?? null) === null
+                    ? 'Nouveau bilan de déchocage'
+                    : 'Modifier le bilan de déchocage',
                 $form['banner']['lastName'],
                 $form['banner']['firstName'],
                 $form['banner']['episodeNumber']

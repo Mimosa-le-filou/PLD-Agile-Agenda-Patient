@@ -43,10 +43,13 @@ class ShockRoomAssessmentDao
      * Bilans de plusieurs évaluations actives en une seule requête (historique du séjour, UC3 / UC6) :
      * idClinicalImpression => bilan. Les évaluations sans bilan, classiques ou retirées sont absentes du résultat.
      *
+     * Avec $includeRemoved, les bilans des évaluations supprimées logiquement sont lus aussi (journal des
+     * évaluations supprimées, retour PO du 02/12/2026) : le bilan n'a pas de removedAt, il suit son évaluation.
+     *
      * @param list<string> $idClinicalImpressions
      * @return array<string, ShockRoomAssessment>
      */
-    public function findByClinicalImpressions(array $idClinicalImpressions): array
+    public function findByClinicalImpressions(array $idClinicalImpressions, bool $includeRemoved = false): array
     {
         if ($idClinicalImpressions === []) {
             return [];
@@ -54,10 +57,11 @@ class ShockRoomAssessmentDao
         $placeholders = implode(', ', array_fill(0, count($idClinicalImpressions), '?'));
         $stmt = $this->pdo->prepare(
             'SELECT ' . self::columns() . ' FROM ShockRoomAssessment
-             WHERE idClinicalImpression IN (' . $placeholders . ')
+             WHERE idClinicalImpression IN (' . $placeholders . ')'
+            . ($includeRemoved ? '' : '
                AND idClinicalImpression IN (
                    SELECT idClinicalImpression FROM ClinicalImpression WHERE removedAt IS NULL
-               )'
+               )')
         );
         $stmt->execute(array_values(array_map('strval', $idClinicalImpressions)));
         $assessments = [];
@@ -112,9 +116,13 @@ class ShockRoomAssessmentDao
      * Met à jour tous les champs cliniques d'un bilan dont l'évaluation est active. Renvoie false si le bilan
      * n'existe pas ou si son évaluation a été retirée.
      *
+     * Concurrence optimiste (UC7) : avec $expected (le bilan tel qu'affiché au médecin), l'UPDATE porte la clause
+     * « champs cliniques encore égaux à ceux de $expected » (<=> pour NULL, JSON_EQUALS pour le bilan lésionnel) ;
+     * si un autre praticien a modifié le bilan entre-temps, rien n'est écrit et la méthode renvoie false.
+     *
      * @throws LogicException si le bilan n'a pas d'identifiant
      */
-    public function update(ShockRoomAssessment $a): bool
+    public function update(ShockRoomAssessment $a, ?ShockRoomAssessment $expected = null): bool
     {
         $id = $a->getIdShockRoomAssessment();
         if ($id === null) {
@@ -125,30 +133,81 @@ class ShockRoomAssessmentDao
             static fn (string $field): string => "$field = :$field",
             array_keys(ShockRoomAssessment::FIELDS)
         );
+        $guard = $expected === null ? [] : $this->values($expected);
         $stmt = $this->pdo->prepare(
             'UPDATE ShockRoomAssessment SET ' . implode(', ', $assignments) . '
              WHERE idShockRoomAssessment = :id
                AND idClinicalImpression IN (
                    SELECT idClinicalImpression FROM ClinicalImpression WHERE removedAt IS NULL
-               )'
+               )' . self::sameValuesClause('old_', $guard)
         );
-        $stmt->execute(['id' => $id] + $this->values($a));
+        $values = $this->values($a);
+        $stmt->execute(['id' => $id] + $values + self::prefixed('old_', $guard));
 
-        // MariaDB ne compte pas une ligne réécrite à l'identique : on vérifie alors qu'elle est toujours lisible.
-        return $stmt->rowCount() === 1 || $this->isReadable($id);
+        // MariaDB ne compte pas une ligne réécrite à l'identique : on vérifie alors qu'elle porte déjà les
+        // nouvelles valeurs (sinon le bilan a été retiré ou modifié entre-temps).
+        return $stmt->rowCount() === 1 || $this->hasValues($id, $values);
     }
 
-    /** Le bilan existe et son évaluation est active. */
-    private function isReadable(string $idShockRoomAssessment): bool
+    /**
+     * Le bilan existe, son évaluation est active et il porte exactement ces valeurs.
+     *
+     * @param array<string, scalar|null> $values colonnes de values()
+     */
+    private function hasValues(string $idShockRoomAssessment, array $values): bool
     {
         $stmt = $this->pdo->prepare(
-            'SELECT 1 FROM ShockRoomAssessment s
-             JOIN ClinicalImpression c ON c.idClinicalImpression = s.idClinicalImpression
-             WHERE s.idShockRoomAssessment = :id AND c.removedAt IS NULL'
+            'SELECT 1 FROM ShockRoomAssessment
+             WHERE idShockRoomAssessment = :id
+               AND idClinicalImpression IN (
+                   SELECT idClinicalImpression FROM ClinicalImpression WHERE removedAt IS NULL
+               )' . self::sameValuesClause('v_', $values)
         );
-        $stmt->execute(['id' => $idShockRoomAssessment]);
+        $stmt->execute(['id' => $idShockRoomAssessment] + self::prefixed('v_', $values));
 
         return $stmt->fetchColumn() !== false;
+    }
+
+    /**
+     * « AND colonne <=> :prefixe_colonne … » pour chaque colonne de $values (comparaison sûre vis-à-vis de
+     * NULL) ; le bilan lésionnel (JSON) est comparé par JSON_EQUALS. Les noms viennent de
+     * ShockRoomAssessment::FIELDS, jamais de la requête.
+     *
+     * @param array<string, scalar|null> $values colonnes => valeurs (non préfixées)
+     */
+    private static function sameValuesClause(string $prefix, array $values): string
+    {
+        $clause = '';
+        foreach ($values as $column => $value) {
+            if (ShockRoomAssessment::FIELDS[$column] === 'array') {
+                $clause .= $value === null
+                    ? sprintf(' AND %s IS NULL', $column)
+                    : sprintf(' AND JSON_EQUALS(%s, :%s%s) = 1', $column, $prefix, $column);
+                continue;
+            }
+            $clause .= sprintf(' AND %s <=> :%s%s', $column, $prefix, $column);
+        }
+
+        return $clause;
+    }
+
+    /**
+     * Paramètres préfixés ; une colonne JSON vide (NULL) n'a pas de paramètre (« IS NULL » dans la clause).
+     *
+     * @param array<string, scalar|null> $values
+     * @return array<string, scalar|null>
+     */
+    private static function prefixed(string $prefix, array $values): array
+    {
+        $result = [];
+        foreach ($values as $column => $value) {
+            if (ShockRoomAssessment::FIELDS[$column] === 'array' && $value === null) {
+                continue;
+            }
+            $result[$prefix . $column] = $value;
+        }
+
+        return $result;
     }
 
     /**

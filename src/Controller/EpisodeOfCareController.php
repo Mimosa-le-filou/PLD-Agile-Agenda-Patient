@@ -12,6 +12,7 @@ use Aura\Service\AllergyIntoleranceService;
 use Aura\Service\CarePlanService;
 use Aura\Service\PatientRecordService;
 use Aura\Service\RecordEditService;
+use Aura\Service\DiagnosisService;
 use Aura\Service\EpisodeOfCareService;
 use Aura\Service\EvaluationService;
 use DateTimeImmutable;
@@ -44,6 +45,9 @@ final class EpisodeOfCareController
         '/js/date-input.js',
         '/js/part-edit.js',
         '/js/evaluation-delete.js',
+        // Fenêtres des petits formulaires du dossier : observation complémentaire, restauration d'une évaluation,
+        // diagnostics du séjour (retours PO du 02/12/2026, US-07).
+        '/js/dialog-form.js',
     ];
     /**
      * agenda.js : filtres, impression et dialogue d'action sur un soin ; auto-submit.js : changement de jour
@@ -67,7 +71,8 @@ final class EpisodeOfCareController
         private ?AllergyIntoleranceService $allergyIntoleranceService = null,
         private ?RecordEditService $recordEditService = null,
         private ?AppointmentService $appointmentService = null,
-        private ?EvaluationService $evaluationService = null
+        private ?EvaluationService $evaluationService = null,
+        private ?DiagnosisService $diagnosisService = null
     ) {
     }
 
@@ -271,9 +276,11 @@ final class EpisodeOfCareController
      * (?evaluationRemoved=…, UC5, sans JavaScript). Médecins habilités : fenêtre de suppression
      * (authentification factice). Sans EvaluationService, la section n'est pas affichée.
      *
-     * @return array{evaluationsEnabled: bool, evaluations: list<array<string, mixed>>,
-     *               savedEvaluation: ?array<string, mixed>, evaluationChanges: ?int, evaluationRemoved: bool,
-     *               evaluationDoctors: array<string, string>}
+     * Retour PO du 02/12/2026 : évaluations supprimées (journal en lecture seule, restauration), observations
+     * complémentaires (&note=…), restauration (&restored=1) ; diagnostics du séjour (US-07, bloc « Diagnostics
+     * du séjour »), chacun rattaché à son évaluation d'origine.
+     *
+     * @return array<string, mixed>
      */
     private function evaluations(int $idEpisodeOfCare): array
     {
@@ -281,17 +288,32 @@ final class EpisodeOfCareController
             return [
                 'evaluationsEnabled' => false, 'evaluations' => [], 'savedEvaluation' => null,
                 'evaluationChanges' => null, 'evaluationRemoved' => false, 'evaluationDoctors' => [],
+                'removedEvaluations' => [], 'diagnosisBlock' => null,
             ];
         }
         $evaluations = $this->evaluationService->history($idEpisodeOfCare);
         $savedId = self::readId($_GET['evaluation'] ?? null);
         $saved = null;
+        $labels = [];
         foreach ($evaluations as $evaluation) {
             if ($savedId !== null && $evaluation['id'] === (string) $savedId) {
                 $saved = $evaluation;
             }
+            $labels[$evaluation['id']] = $evaluation['title'] . ' du ' . $evaluation['effectiveDateTime'];
         }
         $changes = $_GET['modifications'] ?? null;
+        $diagnosisBlock = $this->diagnosisService?->forEpisode($idEpisodeOfCare, $labels);
+        if ($diagnosisBlock !== null) {
+            // Diagnostics posés lors de chaque évaluation : rappelés dans sa conclusion (retour PO).
+            foreach ($evaluations as $i => $evaluation) {
+                $evaluations[$i]['diagnoses'] = array_values(array_filter(
+                    $diagnosisBlock['diagnoses'],
+                    static fn (array $d): bool => $d['idClinicalImpression'] === $evaluation['id']
+                ));
+            }
+            $diagnosisBlock['saved'] = self::readId($_GET['diagnostic'] ?? null);
+            $diagnosisBlock['removed'] = self::readId($_GET['diagnosticRetire'] ?? null) !== null;
+        }
 
         return [
             'evaluationsEnabled' => true,
@@ -300,8 +322,12 @@ final class EpisodeOfCareController
             'evaluationChanges' => $saved !== null && is_string($changes) && ctype_digit($changes)
                 ? (int) $changes
                 : null,
+            'evaluationRestored' => $saved !== null && ($_GET['restored'] ?? null) === '1',
+            'evaluationNoteAdded' => $saved !== null && self::readId($_GET['note'] ?? null) !== null,
             'evaluationRemoved' => self::readId($_GET['evaluationRemoved'] ?? null) !== null,
             'evaluationDoctors' => $this->evaluationService->doctors(),
+            'removedEvaluations' => $this->evaluationService->removedHistory($idEpisodeOfCare),
+            'diagnosisBlock' => $diagnosisBlock,
         ];
     }
 

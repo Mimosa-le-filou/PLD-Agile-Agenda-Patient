@@ -5758,3 +5758,304 @@ form.form--columns .form-lead > .form-row {
         font-weight: 400;
     }
 }
+
+
+/* ---------------------------------------------------------------------------------------------------------
+   Sprint 5 : bilan de déchocage modifiable et supprimable (UC7, UC8), retours PO du 02/12/2026 (observations
+   complémentaires, journal des suppressions, « revenir à cette valeur »), diagnostics du séjour (US-07).
+   --------------------------------------------------------------------------------------------------------- */
+
+/* Petits formulaires du dossier ouverts dans une fenêtre (dialog-form.js) ; sans JavaScript, dépliés. */
+.dialog-form > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    list-style: none;
+    cursor: pointer;
+}
+
+.dialog-form > summary::-webkit-details-marker {
+    display: none;
+}
+
+.dialog-form[open] > .dialog-form__form,
+.dialog-form-dialog .dialog-form__form {
+    display: grid;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--bg-raised);
+}
+
+.dialog-form-dialog .dialog-form__form {
+    margin: 0;
+    padding: var(--sp-4) var(--sp-4) var(--sp-3);
+    border: 0;
+}
+
+.dialog-form__title {
+    margin: 0;
+    font-size: var(--fs-4);
+}
+
+.dialog-form__summary {
+    margin: 0;
+    color: var(--fg-muted);
+}
+
+/* Observations complémentaires d'une évaluation. */
+.evaluation-notes__list {
+    display: grid;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.evaluation-notes__item {
+    padding-left: var(--sp-2);
+    border-left: 3px solid var(--accent);
+}
+
+.evaluation-notes__head,
+.evaluation-notes__text {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.evaluation-notes__head {
+    color: var(--fg-muted);
+    font-size: var(--fs-1);
+}
+
+.evaluation-notes__text {
+    white-space: pre-line;
+}
+
+.evaluation-notes__kind,
+.evaluation-card__notes-count {
+    padding: 2px var(--sp-2);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: var(--fs-0);
+    font-weight: 600;
+}
+
+.evaluation-card__diagnoses ul {
+    display: grid;
+    gap: var(--sp-1);
+    margin: 0;
+    padding-left: var(--sp-4);
+}
+
+/* Suivi des modifications : restauration et observation complémentaire, « Revenir à cette valeur ». */
+.evaluation-trail__entry--restoration {
+    border-left-color: var(--st-done-line);
+}
+
+.evaluation-trail__entry--note {
+    border-left-color: var(--accent);
+}
+
+.evaluation-trail__changes--actions th:last-child,
+.evaluation-trail__restore {
+    width: 9.5em;
+}
+
+.evaluation-trail__restore a {
+    font-weight: 600;
+}
+
+.evaluation-restored {
+    display: flex;
+    gap: var(--sp-2);
+    margin: 0 0 var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--st-warn-line);
+    border-radius: var(--radius);
+    background: var(--st-warn-bg);
+    color: var(--st-warn-fg);
+}
+
+/* Journal des évaluations supprimées et des diagnostics retirés (repliés, lecture seule). */
+.record-removed {
+    margin-top: var(--sp-3);
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--bg-muted);
+}
+
+.record-removed > summary {
+    padding: var(--sp-2) var(--sp-3);
+    color: var(--fg-muted);
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.record-removed > summary:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-offset);
+}
+
+.record-removed > .evaluation-cards,
+.record-removed > .diagnosis-list,
+.record-removed__help {
+    margin: 0 var(--sp-3) var(--sp-3);
+}
+
+.record-removed__help {
+    color: var(--fg-muted);
+    font-size: var(--fs-1);
+}
+
+.evaluation-card--removed {
+    opacity: 0.92;
+    border-style: dashed;
+}
+
+.evaluation-card__removed {
+    padding: 2px var(--sp-2);
+    border: 1px solid var(--st-alert-line);
+    border-radius: var(--radius);
+    background: var(--st-alert-bg);
+    color: var(--st-alert-fg);
+    font-size: var(--fs-1);
+    font-weight: 600;
+}
+
+/* Diagnostics du séjour (US-07). */
+.record-diagnoses {
+    margin-top: var(--sp-5);
+}
+
+.diagnosis-list {
+    display: grid;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.diagnosis-card {
+    display: grid;
+    gap: var(--sp-1);
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--bg-raised);
+    box-shadow: var(--shadow-soft);
+}
+
+.diagnosis-card--saved {
+    border-color: var(--accent);
+}
+
+.diagnosis-card--removed {
+    box-shadow: none;
+    border-style: dashed;
+}
+
+.diagnosis-card__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+}
+
+.diagnosis-card__meta,
+.diagnosis-card__note {
+    margin: 0;
+    color: var(--fg-muted);
+    font-size: var(--fs-1);
+    overflow-wrap: anywhere;
+}
+
+.diagnosis-card__note {
+    white-space: pre-line;
+}
+
+.diagnosis-status {
+    padding: 2px var(--sp-2);
+    border: 1px solid var(--st-warn-line);
+    border-radius: var(--radius);
+    background: var(--st-warn-bg);
+    color: var(--st-warn-fg);
+    font-size: var(--fs-1);
+    font-weight: 600;
+}
+
+.diagnosis-status--confirmed {
+    border-color: var(--st-alert-line);
+    background: var(--st-alert-bg);
+    color: var(--st-alert-fg);
+}
+
+.diagnosis-status--resolved {
+    border-color: var(--st-done-line);
+    background: var(--st-done-bg);
+    color: var(--st-done-fg);
+}
+
+.diagnosis-status--refuted,
+.diagnosis-status--removed {
+    border-color: var(--line-strong);
+    background: var(--bg-muted);
+    color: var(--fg-muted);
+    text-decoration: line-through;
+}
+
+.diagnosis-status--removed {
+    text-decoration: none;
+}
+
+/* Protocoles de soins suggérés (dossier et écran B3). */
+.suggested-protocols {
+    margin-top: var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--accent);
+    border-radius: var(--radius);
+    background: var(--accent-soft);
+}
+
+.suggested-protocols h2,
+.suggested-protocols h3 {
+    margin: 0 0 var(--sp-2);
+    font-size: var(--fs-3);
+}
+
+.suggested-protocols ul {
+    display: grid;
+    gap: var(--sp-2);
+    margin: 0 0 var(--sp-2);
+    padding: 0;
+    list-style: none;
+}
+
+.suggested-protocols li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+}
+
+.suggested-protocols__why,
+.suggested-protocols__help,
+.suggested-protocols__empty {
+    color: var(--fg-muted);
+    font-size: var(--fs-1);
+}
+
+.suggested-protocols__help,
+.suggested-protocols__empty {
+    margin: 0 0 var(--sp-2);
+}
+
+.suggested-protocols--b3 {
+    margin: 0 0 var(--sp-3);
+}

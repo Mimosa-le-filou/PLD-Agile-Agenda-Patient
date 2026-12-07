@@ -601,4 +601,26 @@ if (carePlanForm) {
     }
     mode.addEventListener('change', filterPrescribers);
     filterPrescribers();
+
+    // ── Protocoles de soins suggérés par les diagnostics du séjour (US-07, encart #suggested-protocols) :
+    // « Appliquer » choisit la catégorie « Protocoles » puis le protocole, et ouvre sa fiche (début du protocole),
+    // exactement comme une sélection à la main. Rien n'est ajouté à l'ordonnance avant « OK ».
+    document.querySelectorAll('[data-suggested-protocol]').forEach(button => {
+        button.addEventListener('click', () => {
+            const groupOption = Array.from(category.options).find(option => option.dataset.kind === 'GROUP');
+            if (!groupOption) {
+                return;
+            }
+            category.value = groupOption.value;
+            category.dispatchEvent(new Event('change'));
+            item.value = button.dataset.suggestedProtocol;
+            if (item.value !== button.dataset.suggestedProtocol) {
+                showMessage('Ce protocole n\'est plus proposé à la prescription.');
+                return;
+            }
+            item.dispatchEvent(new Event('change'));
+            groupParams.scrollIntoView({ block: 'center' });
+            $('#group-start')?.focus();
+        });
+    });
 }

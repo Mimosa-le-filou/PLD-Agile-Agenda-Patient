@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Aura\Dao;
 
 use Aura\Domain\ClinicalImpression;
+use Aura\Domain\ClinicalImpressionNote;
 use Aura\Domain\ClinicalObservation;
 use Aura\Domain\ShockRoomAssessment;
 use DateTimeImmutable;
@@ -34,10 +35,13 @@ class ClinicalImpressionDao
 
     private ShockRoomAssessmentDao $shockRoomAssessments;
 
+    private ClinicalImpressionNoteDao $notes;
+
     public function __construct(private PDO $pdo)
     {
         $this->observations = new ClinicalObservationDao($pdo);
         $this->shockRoomAssessments = new ShockRoomAssessmentDao($pdo);
+        $this->notes = new ClinicalImpressionNoteDao($pdo);
     }
 
     /** Évaluation active avec ses fiches et son bilan, ou null si elle n'existe pas ou a été retirée. */
@@ -90,16 +94,76 @@ class ClinicalImpressionDao
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         $ids = array_map(static fn (array $r): string => (string) $r['idClinicalImpression'], $rows);
         $observations = $this->observations->findByClinicalImpressions($ids);
-        // Bilans de déchocage (UC6) chargés eux aussi en une seule requête.
+        // Bilans de déchocage (UC6) et observations complémentaires chargés eux aussi en une seule requête.
         $assessments = $this->shockRoomAssessments->findByClinicalImpressions($ids);
+        $notes = $this->notes->findByClinicalImpressions($ids);
 
         return array_map(
             fn (array $r) => $this->map(
                 $r,
                 $observations[(string) $r['idClinicalImpression']] ?? [],
-                $assessments
+                $assessments,
+                $notes[(string) $r['idClinicalImpression']] ?? []
             ),
             $rows
+        );
+    }
+
+    /**
+     * Évaluations supprimées logiquement d'un séjour (journal des suppressions, retour PO du 02/12/2026), de la
+     * plus récemment supprimée à la plus ancienne, avec leur contenu au moment de la suppression : fiches retirées
+     * avec elles (ClinicalObservationDao::findRemovedWithImpressions()) et bilan de déchocage. Lecture seule.
+     *
+     * @return ClinicalImpression[]
+     */
+    public function findRemovedByEpisodeOfCare(int|string $idEpisodeOfCare): array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT ' . self::COLUMNS . ' FROM ClinicalImpression
+             WHERE idEpisodeOfCare = :idEpisodeOfCare AND removedAt IS NOT NULL
+             ORDER BY removedAt DESC, CAST(idClinicalImpression AS UNSIGNED) DESC'
+        );
+        $stmt->execute(['idEpisodeOfCare' => (string) $idEpisodeOfCare]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $ids = array_map(static fn (array $r): string => (string) $r['idClinicalImpression'], $rows);
+        $observations = $this->observations->findRemovedWithImpressions($ids);
+        $assessments = $this->shockRoomAssessments->findByClinicalImpressions($ids, true);
+        $notes = $this->notes->findByClinicalImpressions($ids);
+
+        return array_map(
+            fn (array $r) => $this->map(
+                $r,
+                $observations[(string) $r['idClinicalImpression']] ?? [],
+                $assessments,
+                $notes[(string) $r['idClinicalImpression']] ?? []
+            ),
+            $rows
+        );
+    }
+
+    /**
+     * Évaluation supprimée logiquement, verrouillée jusqu'à la fin de la transaction (SELECT … FOR UPDATE) :
+     * lecture de référence de la restauration. null si elle n'existe pas ou est active. À appeler dans une
+     * transaction.
+     */
+    public function findRemovedForUpdate(string $idClinicalImpression): ?ClinicalImpression
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT ' . self::COLUMNS . ' FROM ClinicalImpression
+             WHERE idClinicalImpression = :id AND removedAt IS NOT NULL
+             FOR UPDATE'
+        );
+        $stmt->execute(['id' => $idClinicalImpression]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row === false) {
+            return null;
+        }
+        $observations = $this->observations->findRemovedWithImpressions([$idClinicalImpression]);
+
+        return $this->map(
+            $row,
+            $observations[$idClinicalImpression] ?? [],
+            $this->shockRoomAssessments->findByClinicalImpressions([$idClinicalImpression], true)
         );
     }
 
@@ -223,6 +287,48 @@ class ClinicalImpressionDao
 
             return true;
         });
+    }
+
+    /**
+     * Restaure une évaluation supprimée par erreur (retour PO du 02/12/2026 : « si erreur, pouvoir revenir en
+     * arrière ») : removedAt = NULL sur l'évaluation et sur les fiches retirées avec elle, dans une transaction.
+     * Les fiches retirées plus tôt (UC4) restent retirées. Renvoie false si l'évaluation n'existe pas ou est déjà
+     * active (rien n'est écrit).
+     *
+     * @throws \PDOException 1062 si l'évaluation est un bilan de déchocage et qu'un autre bilan est actif sur le
+     *                       séjour (uq_clinicalimpression_shockroom) : rien n'est écrit
+     */
+    public function restore(string $idClinicalImpression): bool
+    {
+        return (new Transaction($this->pdo))->run(function () use ($idClinicalImpression): bool {
+            // Les fiches d'abord : leur repère est le removedAt de l'évaluation.
+            $this->observations->restoreWithImpression($idClinicalImpression);
+            $stmt = $this->pdo->prepare(
+                'UPDATE ClinicalImpression SET removedAt = NULL
+                 WHERE idClinicalImpression = :id AND removedAt IS NOT NULL'
+            );
+            $stmt->execute(['id' => $idClinicalImpression]);
+
+            return $stmt->rowCount() === 1;
+        });
+    }
+
+    /**
+     * Modifie le bilan de déchocage d'une évaluation active avec concurrence optimiste (UC7,
+     * ShockRoomAssessmentDao::update()) : false s'il a été retiré ou modifié depuis $expected.
+     */
+    public function updateShockRoomAssessment(ShockRoomAssessment $assessment, ShockRoomAssessment $expected): bool
+    {
+        return $this->shockRoomAssessments->update($assessment, $expected);
+    }
+
+    /**
+     * Ajoute une observation complémentaire à une évaluation (ClinicalImpressionNoteDao::insert()) et renvoie son
+     * identifiant. L'évaluation est la racine de l'agrégat.
+     */
+    public function insertNote(ClinicalImpressionNote $note): string
+    {
+        return $this->notes->insert($note);
     }
 
     /**
@@ -366,9 +472,14 @@ class ClinicalImpressionDao
      * @param ClinicalObservation[]|null $observations fiches déjà chargées (historique) ; null : lues ici
      * @param array<string, ShockRoomAssessment>|null $assessments bilans déjà chargés (historique),
      *        par évaluation ; null : lu ici
+     * @param ClinicalImpressionNote[]|null $notes observations complémentaires déjà chargées ; null : lues ici
      */
-    private function map(array $r, ?array $observations = null, ?array $assessments = null): ClinicalImpression
-    {
+    private function map(
+        array $r,
+        ?array $observations = null,
+        ?array $assessments = null,
+        ?array $notes = null
+    ): ClinicalImpression {
         $id = (string) $r['idClinicalImpression'];
 
         return new ClinicalImpression(
@@ -395,7 +506,8 @@ class ClinicalImpressionDao
                 $r['kind'] !== ClinicalImpression::KIND_SHOCK_ROOM => null,
                 $assessments !== null => $assessments[$id] ?? null,
                 default => $this->shockRoomAssessments->findByClinicalImpression($id),
-            }
+            },
+            notes: $notes ?? ($this->notes->findByClinicalImpressions([$id])[$id] ?? [])
         );
     }
 }

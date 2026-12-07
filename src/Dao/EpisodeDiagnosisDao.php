@@ -5,13 +5,12 @@ declare(strict_types=1);
 namespace Aura\Dao;
 
 use Aura\Domain\EpisodeDiagnosis;
-use Aura\Domain\Pathology;
 use DateTimeImmutable;
 use PDO;
 
 /**
- * Accès aux diagnostics des séjours (table EpisodeDiagnosis, HL7 FHIR Encounter.diagnosis) et au référentiel des
- * pathologies qu'ils retiennent (table Pathology, lecture seule).
+ * Accès aux diagnostics des séjours (table EpisodeDiagnosis, HL7 FHIR Encounter.diagnosis). Le référentiel des
+ * pathologies qu'ils retiennent est lu par PathologyDao.
  *
  * Seuls les diagnostics actifs (removedAt IS NULL) sont lus ; retirer un diagnostic garde sa ligne (RG10) et
  * permet de ressaisir la même pathologie (colonne générée activeKey de uq_episodediagnosis_pathology).
@@ -60,6 +59,41 @@ class EpisodeDiagnosisDao
     }
 
     /**
+     * Diagnostics retirés d'un séjour (suppression logique), du plus récemment retiré au plus ancien : ils restent
+     * consultables dans le dossier avec leur suivi (retour PO du 02/12/2026 : une suppression doit rester visible).
+     *
+     * @return EpisodeDiagnosis[]
+     */
+    public function findRemovedByEpisodeOfCare(int $idEpisodeOfCare): array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT ' . self::COLUMNS . ' FROM EpisodeDiagnosis
+             WHERE idEpisodeOfCare = :idEpisodeOfCare AND removedAt IS NOT NULL
+             ORDER BY removedAt DESC, CAST(idEpisodeDiagnosis AS UNSIGNED) DESC'
+        );
+        $stmt->execute(['idEpisodeOfCare' => (string) $idEpisodeOfCare]);
+
+        return array_map(fn(array $r) => $this->map($r), $stmt->fetchAll(PDO::FETCH_ASSOC));
+    }
+
+    /**
+     * Diagnostic actif verrouillé jusqu'à la fin de la transaction en cours (SELECT … FOR UPDATE) : lecture de
+     * référence d'un changement de statut ou d'un retrait (US-07). null s'il n'existe pas ou a été retiré.
+     */
+    public function findForUpdate(string $idEpisodeDiagnosis): ?EpisodeDiagnosis
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT ' . self::COLUMNS . ' FROM EpisodeDiagnosis
+             WHERE idEpisodeDiagnosis = :id AND removedAt IS NULL
+             FOR UPDATE'
+        );
+        $stmt->execute(['id' => $idEpisodeDiagnosis]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        return $row === false ? null : $this->map($row);
+    }
+
+    /**
      * Diagnostics actifs posés lors d'une évaluation, du plus récent au plus ancien.
      *
      * @return EpisodeDiagnosis[]
@@ -74,22 +108,6 @@ class EpisodeDiagnosisDao
         $stmt->execute(['id' => $idClinicalImpression]);
 
         return array_map(fn(array $r) => $this->map($r), $stmt->fetchAll(PDO::FETCH_ASSOC));
-    }
-
-    /**
-     * Référentiel des pathologies, par ordre alphabétique (liste déroulante du diagnostic).
-     *
-     * @return Pathology[]
-     */
-    public function pathologies(): array
-    {
-        $rows = $this->pdo->query('SELECT idPathology, label FROM Pathology ORDER BY label')
-            ->fetchAll(PDO::FETCH_ASSOC);
-
-        return array_map(
-            static fn(array $r) => new Pathology((string) $r['idPathology'], (string) $r['label']),
-            $rows
-        );
     }
 
     /**
@@ -152,10 +170,11 @@ class EpisodeDiagnosisDao
     }
 
     /**
-     * Retire un diagnostic (suppression logique, horloge de la base comme Patient.removedAt). Renvoie false s'il
-     * n'existe pas ou est déjà retiré.
+     * Retire un diagnostic (suppression logique RG10 : removedAt = maintenant, horloge de la base ; aucun DELETE).
+     * La colonne générée activeKey libère la pathologie, qui peut être diagnostiquée de nouveau sur le séjour.
+     * Renvoie false s'il n'existe pas ou est déjà retiré.
      */
-    public function markRemoved(string $idEpisodeDiagnosis): bool
+    public function softDelete(string $idEpisodeDiagnosis): bool
     {
         $stmt = $this->pdo->prepare(
             'UPDATE EpisodeDiagnosis SET removedAt = CURRENT_TIMESTAMP

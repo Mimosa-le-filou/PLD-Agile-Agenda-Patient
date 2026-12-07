@@ -16,9 +16,9 @@ use DateTimeImmutable;
 use PDOException;
 
 /**
- * Bilan spécialisé « Déchocage » d'un séjour (UC2, US-03 du sprint 4) : admission en urgence vitale après une
- * prise en charge SMUR / SAMU. Création seulement : la modification (UC7) et la suppression (UC8) viendront au
- * sprint suivant. La lecture dans l'historique du dossier (UC6) passe par presentSections(), appelée par
+ * Bilan spécialisé « Déchocage » d'un séjour (US-04) : admission en urgence vitale après une prise en charge
+ * SMUR / SAMU. Création (UC2, sprint 4), modification avec concurrence optimiste (UC7) et suppression logique
+ * (UC8, sprint 5). La lecture dans l'historique du dossier (UC6) passe par presentSections(), appelée par
  * EvaluationService::present().
  *
  * Un bilan = une évaluation ClinicalImpression de type SHOCK_ROOM (heure d'arrivée, histoire de la maladie,
@@ -35,7 +35,14 @@ use PDOException;
  *  - bornes cliniques (422) : Glasgow de 3 à 15 (ClinicalScales::GLASGOW), IGS II de 0 à 163
  *    (ClinicalScales::IGS2), ISS de 0 à 75 (ClinicalScales::ISS), durées, volumes et quantités ≥ 0 ; heure
  *    d'arrivée obligatoire, ni dans le futur ni avant l'admission ; bilan non vide ;
- *  - tout ou rien : évaluation, bilan et trace AuditEvent dans une seule transaction (Transaction::run()).
+ *  - tout ou rien : évaluation, bilan et trace AuditEvent dans une seule transaction (Transaction::run()) ;
+ *  - modification (UC7) : mêmes contrôles que la création ; le formulaire porte l'empreinte (version) des valeurs
+ *    affichées. À l'enregistrement, le bilan est relu verrouillé (FOR UPDATE) et son empreinte recalculée : si
+ *    elle a changé, un autre praticien l'a modifié entre-temps (409, rien n'est écrit). Les UPDATE de
+ *    l'évaluation et du bilan portent en plus la clause « valeurs encore égales à celles lues ». Une trace
+ *    AuditEvent par champ modifié (oldValue, newValue) ; le médecin signataire du bilan (RG10) ne change pas ;
+ *  - suppression (UC8, RG10) : aucune requête DELETE ; removedAt = maintenant sur l'évaluation, trace
+ *    d'annulation dans AuditEvent ; la colonne shockRoomKey libère la place d'un nouveau bilan sur le séjour.
  *
  * validate() est pure (horloge injectée). Les erreurs sont indexées par nom de champ du formulaire
  * (public/js/form.js les affiche sous le champ), EvaluationService::FORM_ERROR pour une erreur hors champ.
@@ -68,6 +75,17 @@ class ShockRoomService
 
     public const EMPTY_MESSAGE = 'Le bilan est vide : renseignez au moins un élément (relève SMUR, examen clinique, '
         . 'bilans, avis ou conclusion) en plus de l\'heure d\'arrivée.';
+
+    /** Pseudo-champ de la trace AuditEvent écrite à la suppression logique (UC8, même valeur que l'UC5). */
+    public const AUDIT_FIELD_REMOVED = EvaluationService::AUDIT_FIELD_REMOVED;
+
+    /** Conflit d'édition (UC7, 409) : le bilan a changé depuis l'ouverture du formulaire. */
+    public const EDIT_CONFLICT_MESSAGE = 'Ce bilan de déchocage a été modifié par un autre praticien depuis '
+        . 'l\'ouverture du formulaire. Rechargez-le pour voir les données à jour, puis refaites vos corrections.';
+    public const NO_CHANGE_MESSAGE = 'Aucune modification à enregistrer : les valeurs sont celles du bilan.';
+    public const VERSION_MISSING_MESSAGE = 'Version du bilan inconnue : rechargez la page avant de le modifier.';
+    public const AUTH_ERROR_FORBIDDEN_CHANGE = 'Seul un médecin habilité peut modifier ou supprimer un bilan de '
+        . 'déchocage.';
 
     /**
      * Champs du formulaire, dans l'ordre de l'écran du service (captures du 24/11/2026) : nom du champ => libellé,
@@ -379,6 +397,279 @@ class ShockRoomService
     }
 
     /**
+     * UC7 : modifie un bilan de déchocage actif au nom du médecin authentifié (factice) et trace chaque champ
+     * modifié dans AuditEvent (oldValue → newValue). Saisie : celle de create() plus « version », l'empreinte des
+     * valeurs affichées dans le formulaire (editForm()).
+     *
+     * @param array<string, mixed> $input
+     * @return array{idEpisodeOfCare: int, changes: int} séjour du bilan et nombre de champs modifiés
+     * @throws EvaluationRejected 404 bilan inexistant, supprimé ou évaluation classique ; 403 praticien non
+     *                            habilité ; 409 bilan modifié entre-temps ; 422 saisie invalide ou aucune
+     *                            modification. Rien n'est écrit.
+     */
+    public function update(string $idClinicalImpression, array $input): array
+    {
+        $impression = $this->activeShockRoom($idClinicalImpression);
+        $idEpisodeOfCare = $impression->getIdEpisodeOfCare();
+        $record = $this->patientRecordService->record($idEpisodeOfCare);
+        if ($record === null) {
+            throw self::notFound($idClinicalImpression);
+        }
+
+        $idPractitioner = $this->authenticatedDoctor($input);
+        $errors = $this->checkContext($input, $record, $this->validate($input));
+        $version = self::text($input, 'version');
+        if ($version === '' && !isset($errors[self::FORM_ERROR])) {
+            $errors[self::FORM_ERROR] = self::VERSION_MISSING_MESSAGE;
+        }
+        $effective = EvaluationService::parseDateTime(self::text($input, 'effectiveDateTime'));
+        if ($errors !== [] || $effective === null) {
+            throw new EvaluationRejected($errors);
+        }
+
+        $wanted = self::normalized($input);
+        $author = $this->authorLabel($idPractitioner);
+
+        return $this->transaction->run(function () use (
+            $idClinicalImpression,
+            $idEpisodeOfCare,
+            $input,
+            $version,
+            $wanted,
+            $effective,
+            $author
+        ): array {
+            // Relecture verrouillée : personne ne peut modifier le bilan entre la comparaison et l'écriture.
+            $current = $this->clinicalImpressionDao->findForUpdate($idClinicalImpression);
+            if ($current === null || !$current->isShockRoom()) {
+                throw new EvaluationRejected(
+                    [self::FORM_ERROR => 'Ce bilan de déchocage a été supprimé entre-temps : il ne peut plus être '
+                        . 'modifié.'],
+                    EvaluationRejected::NOT_FOUND
+                );
+            }
+            $currentValues = self::normalized(self::toInput($current));
+            if (!hash_equals(self::fingerprint(self::toInput($current)), $version)) {
+                throw self::editConflict();
+            }
+            $changes = [];
+            foreach ($wanted as $field => $value) {
+                if (($currentValues[$field] ?? '') !== $value) {
+                    $changes[$field] = [$currentValues[$field] ?? '', $value];
+                }
+            }
+            if ($changes === []) {
+                throw new EvaluationRejected([self::FORM_ERROR => self::NO_CHANGE_MESSAGE]);
+            }
+
+            $updated = self::build($idEpisodeOfCare, $current->getIdPractitioner(), $effective, $input, $current);
+            $headerChanged = array_intersect(array_keys($changes), self::IMPRESSION_FIELDS) !== [];
+            if ($headerChanged && !$this->clinicalImpressionDao->update($updated, $current)) {
+                throw self::editConflict();
+            }
+            $assessmentChanged = array_diff(array_keys($changes), self::IMPRESSION_FIELDS) !== [];
+            $before = $current->getShockRoomAssessment();
+            $after = $updated->getShockRoomAssessment();
+            if (
+                $assessmentChanged
+                && ($before === null || $after === null
+                    || !$this->clinicalImpressionDao->updateShockRoomAssessment($after, $before))
+            ) {
+                throw self::editConflict();
+            }
+
+            foreach ($changes as $field => [$old, $new]) {
+                $this->auditEventDao->insert(new AuditEvent(
+                    idAuditEvent: null,
+                    entity: AuditEvent::ENTITY_CLINICAL_IMPRESSION,
+                    entityId: $idClinicalImpression,
+                    field: $field,
+                    oldValue: $old === '' ? null : $old,
+                    newValue: $new === '' ? null : $new,
+                    author: $author,
+                    detail: mb_substr('Modification du bilan de déchocage : ' . self::fieldLabel($field), 0, 200)
+                ));
+            }
+
+            return ['idEpisodeOfCare' => $idEpisodeOfCare, 'changes' => count($changes)];
+        });
+    }
+
+    /**
+     * UC8 : suppression logique d'un bilan de déchocage saisi par erreur (RG10). Aucune requête DELETE :
+     * removedAt = maintenant sur l'évaluation (son bilan la suit) et trace d'annulation dans AuditEvent (motif
+     * facultatif). Le bilan disparaît de l'historique mais reste en base ; la place est libérée (shockRoomKey) :
+     * un nouveau bilan peut être saisi sur le séjour.
+     *
+     * @param array<string, mixed> $input idPractitioner, password (authentification factice), reason (facultatif)
+     * @return array{idEpisodeOfCare: int, effectiveDateTime: string}
+     * @throws EvaluationRejected 404 bilan inexistant ou déjà supprimé ; 403 praticien non habilité ; 422
+     *                            médecin, mot de passe ou motif invalide. Rien n'est écrit.
+     */
+    public function softDelete(string $idClinicalImpression, array $input): array
+    {
+        $this->activeShockRoom($idClinicalImpression);
+        $idPractitioner = $this->authenticatedDoctor($input);
+
+        $errors = [];
+        if ($idPractitioner === '') {
+            $errors['idPractitioner'] = 'Choisissez le médecin qui supprime le bilan.';
+        }
+        if (trim(is_string($input['password'] ?? null) ? $input['password'] : '') === '') {
+            $errors['password'] = EvaluationService::AUTH_ERROR_PASSWORD;
+        }
+        $reason = self::text($input, 'reason');
+        if (mb_strlen($reason) > EvaluationService::REASON_MAX_LENGTH) {
+            $errors['reason'] = sprintf('Motif : %d caractères au plus.', EvaluationService::REASON_MAX_LENGTH);
+        }
+        if ($errors !== []) {
+            throw new EvaluationRejected($errors);
+        }
+        $author = $this->authorLabel($idPractitioner);
+
+        return $this->transaction->run(function () use ($idClinicalImpression, $reason, $author): array {
+            $current = $this->clinicalImpressionDao->findForUpdate($idClinicalImpression);
+            if (
+                $current === null
+                || !$current->isShockRoom()
+                || !$this->clinicalImpressionDao->softDelete($idClinicalImpression)
+            ) {
+                throw self::notFound($idClinicalImpression);
+            }
+            $effective = $current->getEffectiveDateTime()->format('d/m/Y H:i');
+            $this->auditEventDao->insert(new AuditEvent(
+                idAuditEvent: null,
+                entity: AuditEvent::ENTITY_CLINICAL_IMPRESSION,
+                entityId: $idClinicalImpression,
+                field: self::AUDIT_FIELD_REMOVED,
+                oldValue: ClinicalImpression::KIND_SHOCK_ROOM,
+                newValue: null,
+                author: $author,
+                detail: mb_substr(sprintf(
+                    'Suppression logique (RG10) du bilan de déchocage du %s, séjour %d%s',
+                    $effective,
+                    $current->getIdEpisodeOfCare(),
+                    $reason === '' ? '' : ' ; motif : ' . $reason
+                ), 0, 200)
+            ));
+
+            return ['idEpisodeOfCare' => $current->getIdEpisodeOfCare(), 'effectiveDateTime' => $effective];
+        });
+    }
+
+    /**
+     * Vue-modèle du formulaire de modification (GET /evaluations/shock-room/edit, UC7) : celle de form(),
+     * pré-remplie avec les valeurs en base, plus le bilan modifié (auteur, dates, empreinte « version » pour la
+     * concurrence optimiste, valeurs initiales « data-old »). null si le bilan n'existe pas, est supprimé ou n'est
+     * pas un bilan de déchocage.
+     *
+     * $restoreEvent (retour PO du 02/12/2026, « revenir à une valeur depuis l'historique ») : identifiant d'une
+     * trace de modification de CE bilan ; son ancienne valeur est replacée dans le formulaire (non enregistrée :
+     * le médecin vérifie puis valide). form['restored'] décrit la valeur reprise, form['restoreError'] explique un
+     * refus (trace inconnue ou d'une autre évaluation).
+     *
+     * @return array<string, mixed>|null
+     */
+    public function editForm(string $idClinicalImpression, ?int $restoreEvent = null): ?array
+    {
+        $impression = $this->clinicalImpressionDao->findById($idClinicalImpression);
+        if ($impression === null || !$impression->isShockRoom()) {
+            return null;
+        }
+        $form = $this->form($impression->getIdEpisodeOfCare());
+        if ($form === null) {
+            return null;
+        }
+        $values = self::toInput($impression);
+        $names = $this->referenceDataDao->doctors();
+
+        $form['values'] = $values + ['idPractitioner' => '', 'password' => ''];
+        $form['evaluation'] = [
+            'id' => $idClinicalImpression,
+            'version' => self::fingerprint($values),
+            'initialValues' => self::normalized($values),
+            'practitioner' => $names[$impression->getIdPractitioner()] ?? $impression->getIdPractitioner(),
+            'effectiveDateTime' => $impression->getEffectiveDateTime()->format('d/m/Y à H:i'),
+            'recordedAt' => $impression->getRecordedAt()?->format('d/m/Y à H:i'),
+        ];
+        if ($restoreEvent !== null) {
+            $form = EvaluationService::restoredValue(
+                $this->auditEventDao->findById($restoreEvent),
+                $idClinicalImpression,
+                array_keys(self::formFields()),
+                $form['values'],
+                [self::class, 'fieldLabel'],
+                [self::class, 'trailValue']
+            ) + $form;
+        }
+
+        return $form;
+    }
+
+    /**
+     * Empreinte de version d'une saisie (UC7) : SHA-256 des champs du formulaire normalisés (normalized()). Deux
+     * états identiques ont la même empreinte ; tout changement d'un champ la modifie. Pure.
+     *
+     * @param array<string, mixed> $input
+     */
+    public static function fingerprint(array $input): string
+    {
+        return hash('sha256', json_encode(self::normalized($input), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * Saisie normalisée à plat, dans l'ordre de l'écran : nom du champ du formulaire (« glasgowScore »,
+     * « lesions[head] ») => valeur. Textes sans espaces autour, nombres réécrits (« 045 » → « 45 »,
+     * « 13.2 » → « 13,2 ») pour qu'une même valeur saisie autrement ne compte pas comme une modification. Pure.
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, string>
+     */
+    public static function normalized(array $input): array
+    {
+        $result = [];
+        foreach (self::formFields() as $name => $spec) {
+            $value = self::value($input, $name);
+            if ($value !== '' && in_array($spec['type'], ['int', 'decimal'], true)) {
+                $number = self::parseNumber($spec['type'], $value);
+                if ($number !== null) {
+                    $value = $spec['type'] === 'int' ? (string) $number : self::frenchNumber((float) $number);
+                }
+            }
+            $result[$name] = $value;
+        }
+
+        return $result;
+    }
+
+    /** Libellé lisible d'un champ du formulaire (traces et suivi des modifications) ; le nom s'il est inconnu. */
+    public static function fieldLabel(string $field): string
+    {
+        $fields = self::formFields();
+        if (str_starts_with($field, self::LESIONS . '[') && isset($fields[$field])) {
+            return 'Bilan lésionnel : ' . $fields[$field]['label'];
+        }
+
+        return $fields[$field]['label'] ?? $field;
+    }
+
+    /**
+     * Valeur tracée telle qu'on la lit à l'écran (suivi des modifications) : date à la française, libellé du
+     * grade, nombre avec son unité ; null si vide.
+     */
+    public static function trailValue(string $field, ?string $value): ?string
+    {
+        if ($value === null || trim($value) === '') {
+            return null;
+        }
+        if ($field === 'effectiveDateTime') {
+            return EvaluationService::parseDateTime($value)?->format('d/m/Y à H:i') ?? $value;
+        }
+
+        return isset(self::formFields()[$field]) ? self::display($field, $value) : $value;
+    }
+
+    /**
      * Vue-modèle du formulaire de création (GET /evaluations/shock-room/new) : bandeau (RG2), séjour, rappel du
      * dossier (antécédents, traitement en cours : l'écran du service les montre en tête du bilan), médecins
      * habilités, bilan déjà actif éventuel (identifiant, sinon null), saisie par défaut. null si le séjour
@@ -480,7 +771,7 @@ class ShockRoomService
 
     /**
      * Saisie du formulaire (forme de emptyInput(), sans l'authentification) qui reproduit un bilan enregistré :
-     * base de la lecture seule (et du pré-remplissage de la modification, UC7, au sprint suivant). Pure.
+     * base de la lecture seule, du pré-remplissage de la modification (UC7) et de son empreinte. Pure.
      *
      * @return array<string, mixed>
      */
@@ -627,7 +918,8 @@ class ShockRoomService
 
     /**
      * Bilan (non enregistré) à partir d'une saisie validée : champs vides à null, nombres convertis, régions du
-     * bilan lésionnel renseignées seulement.
+     * bilan lésionnel renseignées seulement. Modification (UC7, $current) : l'évaluation et son bilan gardent
+     * leurs identifiants et l'heure de saisie.
      *
      * @param array<string, mixed> $input
      */
@@ -635,7 +927,8 @@ class ShockRoomService
         int $idEpisodeOfCare,
         string $idPractitioner,
         DateTimeImmutable $effective,
-        array $input
+        array $input,
+        ?ClinicalImpression $current = null
     ): ClinicalImpression {
         $arguments = [];
         foreach (ShockRoomAssessment::FIELDS as $field => $type) {
@@ -659,8 +952,10 @@ class ShockRoomService
         }
         $arguments['lesionDetails'] = $lesions;
 
+        $currentAssessment = $current?->getShockRoomAssessment();
+
         return new ClinicalImpression(
-            idClinicalImpression: null,
+            idClinicalImpression: $current?->getIdClinicalImpression(),
             idEpisodeOfCare: $idEpisodeOfCare,
             idPractitioner: $idPractitioner,
             kind: ClinicalImpression::KIND_SHOCK_ROOM,
@@ -668,8 +963,75 @@ class ShockRoomService
             description: self::nullable(self::text($input, 'description')),
             summary: self::nullable(self::text($input, 'summary')),
             orientation: self::nullable(self::text($input, 'orientation')),
-            shockRoomAssessment: new ShockRoomAssessment(null, '', ...$arguments)
+            recordedAt: $current?->getRecordedAt(),
+            shockRoomAssessment: new ShockRoomAssessment(
+                $currentAssessment?->getIdShockRoomAssessment(),
+                $currentAssessment?->getIdClinicalImpression() ?? '',
+                ...$arguments
+            )
         );
+    }
+
+    /**
+     * Bilan de déchocage actif, sinon refus 404 (inexistant, supprimé, ou évaluation classique : UC4 / UC5).
+     *
+     * @throws EvaluationRejected
+     */
+    private function activeShockRoom(string $idClinicalImpression): ClinicalImpression
+    {
+        $impression = $this->clinicalImpressionDao->findById($idClinicalImpression);
+        if ($impression === null || !$impression->isShockRoom()) {
+            throw self::notFound($idClinicalImpression);
+        }
+
+        return $impression;
+    }
+
+    /**
+     * Médecin choisi dans la fenêtre d'authentification factice ('' si aucun) ; refus 403 s'il n'est pas dans la
+     * liste des médecins habilités (RG5).
+     *
+     * @param array<string, mixed> $input
+     * @throws EvaluationRejected
+     */
+    private function authenticatedDoctor(array $input): string
+    {
+        $idPractitioner = self::text($input, 'idPractitioner');
+        if ($idPractitioner !== '' && !isset($this->doctors()[$idPractitioner])) {
+            throw new EvaluationRejected(
+                [self::FORM_ERROR => self::AUTH_ERROR_FORBIDDEN_CHANGE],
+                EvaluationRejected::FORBIDDEN
+            );
+        }
+
+        return $idPractitioner;
+    }
+
+    /** Auteur des traces AuditEvent : « Dr Prénom Nom (médecin, authentification factice) ». */
+    private function authorLabel(string $idPractitioner): string
+    {
+        return mb_substr(
+            ($this->doctors()[$idPractitioner] ?? $idPractitioner) . ' (médecin, authentification factice)',
+            0,
+            100
+        );
+    }
+
+    private static function notFound(string $idClinicalImpression): EvaluationRejected
+    {
+        return new EvaluationRejected(
+            [self::FORM_ERROR => sprintf(
+                'Aucun bilan de déchocage actif ne porte l\'identifiant « %s » : il n\'existe pas ou a été '
+                . 'supprimé.',
+                $idClinicalImpression
+            )],
+            EvaluationRejected::NOT_FOUND
+        );
+    }
+
+    private static function editConflict(): EvaluationRejected
+    {
+        return new EvaluationRejected([self::FORM_ERROR => self::EDIT_CONFLICT_MESSAGE], EvaluationRejected::CONFLICT);
     }
 
     /** « : grade B, Glasgow 15, IGS II 32, orientation Bloc opératoire » ; '' si rien de cela n'est saisi. */

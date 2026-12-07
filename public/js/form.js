@@ -109,7 +109,15 @@ document.querySelectorAll('form[data-ajax]').forEach(form => {
             // Succès : le serveur indique le dossier du séjour créé. Le formulaire reste bloqué
             // pendant le changement de page.
             redirected = true;
-            window.location.assign(data.redirect);
+            const target = new URL(data.redirect, window.location.href);
+            if (target.pathname + target.search === window.location.pathname + window.location.search) {
+                // Même page (ex. second changement de statut d'un diagnostic) : seule l'ancre changerait, sans
+                // recharger. On place l'ancre puis on recharge pour afficher les données à jour.
+                window.location.hash = target.hash;
+                window.location.reload();
+            } else {
+                window.location.assign(data.redirect);
+            }
         }
         if (!redirected) {
             delete form.dataset.sending;

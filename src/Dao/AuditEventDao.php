@@ -43,6 +43,19 @@ class AuditEventDao
     }
 
     /**
+     * Une trace, ou null si l'identifiant est inconnu (« revenir à cette valeur » depuis le suivi des
+     * modifications d'une évaluation, retour PO du 02/12/2026).
+     */
+    public function findById(int $idAuditEvent): ?AuditEvent
+    {
+        $stmt = $this->pdo->prepare('SELECT ' . self::COLUMNS . ' FROM AuditEvent WHERE idAuditEvent = :id');
+        $stmt->execute(['id' => $idAuditEvent]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        return $row === false ? null : $this->mapToEntity($row);
+    }
+
+    /**
      * Dernières modifications d'un dossier (patient + séjour), de la plus récente à la plus ancienne.
      * Les événements des soins et des ordonnances du séjour n'en font pas partie.
      *

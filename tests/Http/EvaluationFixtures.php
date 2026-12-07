@@ -94,9 +94,33 @@ trait EvaluationFixtures
         foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $id) {
             $this->pdo()->prepare("DELETE FROM AuditEvent WHERE entity = 'ClinicalImpression' AND entityId = ?")
                 ->execute([$id]);
+            // Diagnostics posés à l'issue de l'évaluation (US-07) et leurs traces.
+            $this->pdo()->prepare(
+                "DELETE FROM AuditEvent WHERE entity = 'EpisodeDiagnosis' AND entityId IN (
+                     SELECT idEpisodeDiagnosis FROM EpisodeDiagnosis WHERE idClinicalImpression = ?)"
+            )->execute([$id]);
+            $this->pdo()->prepare('DELETE FROM EpisodeDiagnosis WHERE idClinicalImpression = ?')->execute([$id]);
+            $this->pdo()->prepare('DELETE FROM ClinicalImpressionNote WHERE idClinicalImpression = ?')->execute([$id]);
             $this->pdo()->prepare('DELETE FROM ClinicalObservation WHERE idClinicalImpression = ?')->execute([$id]);
             $this->pdo()->prepare('DELETE FROM ShockRoomAssessment WHERE idClinicalImpression = ?')->execute([$id]);
             $this->pdo()->prepare('DELETE FROM ClinicalImpression WHERE idClinicalImpression = ?')->execute([$id]);
+        }
+    }
+
+    /**
+     * Efface les diagnostics de test du séjour $idEpisodeOfCare dont la note commence par $prefix, et leurs traces.
+     * Les diagnostics de test portent une note préfixée « Zz » : ceux de database/test.sql ne sont pas touchés.
+     */
+    private function deleteDiagnoses(string $prefix, int $idEpisodeOfCare = 1): void
+    {
+        $stmt = $this->pdo()->prepare(
+            'SELECT idEpisodeDiagnosis FROM EpisodeDiagnosis WHERE idEpisodeOfCare = ? AND note LIKE ?'
+        );
+        $stmt->execute([(string) $idEpisodeOfCare, $prefix . '%']);
+        foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $id) {
+            $this->pdo()->prepare("DELETE FROM AuditEvent WHERE entity = 'EpisodeDiagnosis' AND entityId = ?")
+                ->execute([$id]);
+            $this->pdo()->prepare('DELETE FROM EpisodeDiagnosis WHERE idEpisodeDiagnosis = ?')->execute([$id]);
         }
     }
 

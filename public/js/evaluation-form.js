@@ -81,10 +81,13 @@
         );
     }
 
+    // Nombre saisi à la française ou non (« 13,2 », « 13.20 », « 045 ») : comparé par sa valeur.
+    const NUMBER = /^\d+([.,]\d+)?$/;
+
     function isModified(control) {
         const before = initial[control.name] ?? '';
         const now = control.value.trim();
-        if (control.name === 'aggressionFactor' && before !== '' && now !== '') {
+        if (NUMBER.test(before) && NUMBER.test(now)) {
             return decimal(before) !== decimal(now);
         }
         return before !== now;
@@ -105,7 +108,22 @@
         editableControls().forEach(control => {
             control.addEventListener('input', () => markModified(control));
             control.addEventListener('change', () => markModified(control));
+            // Valeur reprise depuis le suivi des modifications (« Revenir à cette valeur ») : déjà modifiée.
+            markModified(control);
         });
+        // Section du champ repris ouverte, et curseur dans le champ.
+        const restored = document.querySelector('[data-restored-field]');
+        const restoredControl = restored
+            ? form.querySelector(`[name="${CSS.escape(restored.dataset.restoredField)}"]`)
+            : null;
+        if (restoredControl) {
+            const section = restoredControl.closest('details');
+            if (section) {
+                section.open = true;
+            }
+            restoredControl.focus({ preventScroll: true });
+            restoredControl.scrollIntoView({ block: 'center' });
+        }
     }
 
     const conflict = document.querySelector('[data-evaluation-conflict]');

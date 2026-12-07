@@ -29,14 +29,17 @@ final class EvaluationHistoryHttpTest extends HttpTestCase
 
             $page = $this->get('/sejour?id=1');
             self::assertSame(200, $page->status);
-            $body = $page->body;
+            // Historique actif : avant le journal des évaluations supprimées (retour PO du 02/12/2026).
+            [$body, $journal] = explode('id="titre-evaluations-supprimees"', $page->body, 2) + [1 => ''];
             $eveningAt = strpos($body, 'Zzhist soir');
             $morningAt = strpos($body, 'Zzhist matin');
             self::assertNotFalse($eveningAt);
             self::assertNotFalse($morningAt);
             self::assertLessThan($morningAt, $eveningAt, 'antéchronologique : la plus récente d\'abord');
-            self::assertStringNotContainsString('Zzhist supprimée', $body, 'removedAt IS NOT NULL : masquée');
-            self::assertStringNotContainsString('id="evaluation-' . $removed . '"', $body);
+            self::assertStringNotContainsString('Zzhist supprimée', $body, 'removedAt IS NOT NULL : hors historique');
+            self::assertStringNotContainsString('id="evaluation-' . $removed . '"', $page->body);
+            self::assertStringContainsString('Zzhist supprimée', $journal, 'consultable dans le journal');
+            self::assertStringContainsString('id="evaluation-supprimee-' . $removed . '"', $journal);
             self::assertMatchesRegularExpression(
                 '/\b2\s+évaluations\s+enregistrées/u',
                 $body,
@@ -48,7 +51,7 @@ final class EvaluationHistoryHttpTest extends HttpTestCase
             self::assertStringContainsString('href="/evaluations/edit?id=' . $morning . '"', $body, 'Modifier (UC4)');
             self::assertStringContainsString('action="/evaluations/delete"', $body, 'Supprimer (UC5)');
             self::assertStringContainsString('Réservé aux médecins', $body);
-            self::assertStringContainsString('/js/evaluation-delete.js', $body);
+            self::assertStringContainsString('/js/evaluation-delete.js', $page->body);
         } finally {
             $this->deleteEvaluations('Zzhist');
         }

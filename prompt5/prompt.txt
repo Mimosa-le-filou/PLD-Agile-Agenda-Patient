@@ -1,0 +1,3 @@
+Implémente la fin des fonctions CRUD de l'US-04 et l'US-07 (cf. screenshot de ce dossier), avant cela, tu dois lire attentivement tout le projet ainsi que tous les dossiers prompt* qui contiennent ce qui a été fait avant, ainsi que les comptes rendus, tu pourras t'en servir pour contextualiser ce que tu dois faire. Tu trouveras également tous ls documents de logique métier dont tu auras besoin dans les dossiers prompt*.
+Tu trouveras également les retours du PO dans ce dossier à implémenter également.
+Comme les autres prompts, tu devras faire un compte rendu dans ce dossier.

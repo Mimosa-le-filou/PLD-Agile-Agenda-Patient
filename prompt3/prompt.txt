@@ -1,7 +1,0 @@
-Implémente le backlog sprint2 càd les fonctions de modification et de suppression des évaluations patient. (UC3, UC4, UC5, lis bien les screens de ce ddossier)
-Les fonctions de lecture sont déjà je crois implémentées (simple clic sur l'évaluation).
-
-
-Pour le contexte de ce prompt lis bien les dossiers prompt1 et prompt2 qui concernent les sprints et tâches précédentes.
-Dans ces dossiers, il y a également de comptes rendus de ce que tu auras déjà fait, lis les bien.
-De la même manière, j'attends un compte rendu de ce que tu auras fait.

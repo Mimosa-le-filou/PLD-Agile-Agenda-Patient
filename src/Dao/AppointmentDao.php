@@ -18,7 +18,7 @@ use PDO;
  */
 class AppointmentDao
 {
-    private const COLUMNS = 'idAppointment, idServiceRequest, 
+    private const COLUMNS = 'idAppointment, idServiceRequest,
         idMedicationRequest, plannedTime, status, timeOfCompletion, timeRecorded, comment';
 
     public function __construct(private PDO $pdo)

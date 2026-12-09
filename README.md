@@ -101,19 +101,19 @@ Toute autre adresse affiche la page 404.
 <details>
 <summary><b>macOS</b></summary>
 Avec [Homebrew](https://brew.sh) (si `brew --version` ne répond pas, installez-le d'abord et lancez les commandes « Next steps » qu'il affiche) :
- 
+
 ```bash
 brew install php@8.4 mariadb@11.8 composer gh
 ```
- 
+
 Ces versions ne sont pas activées par défaut (les paquets `php` et `mariadb` sans numéro installent des versions plus récentes). Ajoutez-les au PATH :
- 
+
 ```bash
 echo 'export PATH="$(brew --prefix php@8.4)/bin:$(brew --prefix mariadb@11.8)/bin:$PATH"' >> ~/.zshrc
 source ~/.zshrc
 brew services start mariadb@11.8     # démarre MariaDB maintenant et à chaque connexion
 ```
- 
+
 </details>
 <details>
 <summary><b>Windows</b></summary>
@@ -136,20 +136,20 @@ brew services start mariadb@11.8     # démarre MariaDB maintenant et à chaque 
 3. **Composer** : lancez `Composer-Setup.exe` (getcomposer.org) et choisissez `C:\php\php.exe`.
 4. **MariaDB 11.8** : installeur `.msi` de mariadb.org (choisissez bien la **11.8**). Notez le mot de passe root demandé. Ajoutez au Path le dossier `bin` de MariaDB (par exemple `C:\Program Files\MariaDB 11.8\bin`).
 5. **Redémarrez VS Code** pour qu'il voie le nouveau Path.
-  
+
 </details>
 <details>
 <summary><b>Linux (Debian / Ubuntu)</b></summary>
 **Debian 13** (même base que la VM) fournit directement PHP 8.4 et MariaDB 11.8 :
- 
+
 ```bash
 sudo apt update
 sudo apt install php8.4-cli php8.4-mysql php8.4-mbstring php8.4-xml php8.4-curl php8.4-zip \
                  mariadb-server mariadb-client composer git
 ```
- 
+
 **Ubuntu** : les versions fournies peuvent être différentes. Vérifiez avec `apt policy php8.4-cli mariadb-server` ; sinon ajoutez le dépôt `ppa:ondrej/php` pour PHP 8.4 et le dépôt officiel MariaDB (outil de configuration sur mariadb.org) pour la 11.8.
- 
+
 </details>
 
 **Vérification (tous systèmes)** :

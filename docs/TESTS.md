@@ -68,7 +68,7 @@ Sans aucune base, les tests purs tournent déjà :
 composer test:fast
 ```
 
-Résultat attendu : « OK, but some tests were skipped! », 278 tests dont 107 sautés (ceux qui demandent la base).
+Résultat attendu : « OK, but some tests were skipped! », 347 tests dont 115 sautés (ceux qui demandent la base).
 
 ### 2.2 Créer la base de test `aura_test` et l'utilisateur `aura_ci`
 
@@ -103,7 +103,7 @@ second crée des soins à partir du jour courant.
 ```bash
 export DB_HOST=127.0.0.1 DB_PORT=3306 DB_NAME=aura_test DB_USER=aura_ci DB_PASSWORD=aura_ci
 composer test            # les deux suites : « OK (402 tests, … assertions) »
-composer test:fast       # suite « aura » seulement (278 tests)
+composer test:fast       # suite « aura » seulement (347 tests)
 composer test:http       # suite « http » seulement (55 tests, base requise)
 composer test:coverage   # couverture texte, et HTML dans build/coverage (extension pcov requise)
 ```
@@ -127,8 +127,8 @@ exécuté dans le processus PHPUnit : les tests HTTP passent par un serveur sép
 
 ### 2.5 Ce que signifient les tests sautés
 
-Sans `DB_HOST` ou `DB_NAME`, chaque test qui demande la base est marqué « sauté » (S) au lieu d'échouer : 107 dans
-la suite `aura`, les 22 de la suite `http`. PHPUnit affiche « OK, but some tests were skipped! » et rend la main
+Sans `DB_HOST` ou `DB_NAME`, chaque test qui demande la base est marqué « sauté » (S) au lieu d'échouer : 115 dans
+la suite `aura`, les 55 de la suite `http`. PHPUnit affiche « OK, but some tests were skipped! » et rend la main
 avec le code 0.
 
 Un test sauté n'a rien vérifié. Une suite verte avec des sautés prouve les règles pures, pas les DAO, les

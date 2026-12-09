@@ -132,13 +132,13 @@ CREATE TABLE AllergyIntolerance( -- Allergie
     -- séjour antérieur d'une allergie découverte pendant le séjour en cours, et dira si
     -- elle était connue au moment d'un soin.
     recordedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    
+
     CONSTRAINT uq_substance_patient UNIQUE (idPatient, idSubstance),
     CONSTRAINT fk_patient_allergy FOREIGN KEY (idPatient) REFERENCES Patient(idPatient),
     CONSTRAINT fk_substance_allergy FOREIGN KEY (idSubstance) REFERENCES Substance(idSubstance)
 );
 
-CREATE TABLE Practitioner( -- Praticien 
+CREATE TABLE Practitioner( -- Praticien
     idPractitioner VARCHAR(20) PRIMARY KEY,
     idPractitionerRole VARCHAR(20),
     firstName VARCHAR(50),

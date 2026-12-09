@@ -268,6 +268,9 @@ foreach ($sections as $i => $section) {
             et nouvelle valeur) au nom du médecin qui valide. Si un autre praticien modifie l'évaluation pendant
             votre saisie, l'enregistrement est refusé et vous serez invité à recharger les données à jour.
         </p>
+        <?= View::render('components/restored_value', [
+            'restored' => $restored ?? null, 'restoreError' => $restoreError ?? null,
+        ]) ?>
     <?php endif; ?>
     <?php /* Conflit d'édition (409) réaffiché sans JavaScript ; avec, evaluation-form.js montre ce bloc. */ ?>
     <div class="evaluation-conflict" role="alert" data-evaluation-conflict<?= $conflict ? '' : ' hidden' ?>>

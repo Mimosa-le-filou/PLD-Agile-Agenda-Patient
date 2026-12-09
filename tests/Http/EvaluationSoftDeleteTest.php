@@ -64,7 +64,14 @@ final class EvaluationSoftDeleteTest extends HttpTestCase
             self::assertStringContainsString('RG10', (string) $trail[0]['detail']);
             self::assertStringContainsString('motif : saisie dans le mauvais dossier', (string) $trail[0]['detail']);
 
-            self::assertStringNotContainsString('Zzdelete erreur de dossier', $this->get('/sejour?id=1')->body);
+            [$history, $journal] = explode(
+                'id="titre-evaluations-supprimees"',
+                $this->get('/sejour?id=1')->body,
+                2
+            ) + [1 => ''];
+            self::assertStringNotContainsString('Zzdelete erreur de dossier', $history, 'hors de l\'historique');
+            self::assertStringContainsString('Zzdelete erreur de dossier', $journal, 'journal des suppressions');
+            self::assertStringContainsString('motif : saisie dans le mauvais dossier', $journal, 'suppression notée');
             self::assertSame(
                 404,
                 $this->postForm('/evaluations/delete', [

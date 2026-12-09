@@ -9,9 +9,12 @@ use Aura\Dao\CarePlanDao;
 use Aura\Dao\ClinicalImpressionDao;
 use Aura\Dao\ClinicalObservationDao;
 use Aura\Dao\EpisodeDiagnosisDao;
+use Aura\Dao\PathologyDao;
+use Aura\Dao\PlanDefinitionDao;
 use Aura\Dao\ShockRoomAssessmentDao;
 use Aura\Domain\CarePlan;
 use Aura\Domain\ClinicalImpression;
+use Aura\Domain\ClinicalImpressionNote;
 use Aura\Domain\ClinicalObservation;
 use Aura\Domain\EpisodeDiagnosis;
 use Aura\Domain\ShockRoomAssessment;
@@ -430,8 +433,8 @@ final class EvaluationDaoTest extends TestCase
         ));
         self::assertTrue($diagnoses->findById($id)?->isActive());
 
-        self::assertTrue($diagnoses->markRemoved($id));
-        self::assertFalse($diagnoses->markRemoved($id), 'déjà retiré');
+        self::assertTrue($diagnoses->softDelete($id));
+        self::assertFalse($diagnoses->softDelete($id), 'déjà retiré');
         self::assertNull($diagnoses->findById($id));
         self::assertNotContains($id, $this->ids($diagnoses->findByEpisodeOfCare(1)));
         self::assertFalse($diagnoses->updateStatus(
@@ -466,11 +469,38 @@ final class EvaluationDaoTest extends TestCase
         self::assertNotSame($first, $this->impressions->insert($this->shockRoomImpression()));
     }
 
+    public function testActiveShockRoomOfAnEpisodeIsFoundAndLoadedWithTheHistory(): void
+    {
+        $existing = $this->impressions->findActiveShockRoomId(1);
+        if ($existing !== null) {
+            self::markTestSkipped('Le séjour 1 a déjà un bilan de déchocage actif dans cette base.');
+        }
+        $standard = $this->impressions->insert($this->standard('2030-03-01 08:00:00', 'Zzdao classique', 'A'));
+        $shockRoom = $this->impressions->insert($this->shockRoomImpression());
+
+        self::assertSame($shockRoom, $this->impressions->findActiveShockRoomId(1), 'précondition de l\'UC2');
+        self::assertNull($this->impressions->findActiveShockRoomId(3), 'autre séjour');
+
+        // Historique : le bilan est chargé avec l'évaluation (requête groupée), pas pour l'évaluation classique.
+        $history = [];
+        foreach ($this->impressions->findActiveByEpisodeOfCare(1) as $impression) {
+            $history[(string) $impression->getIdClinicalImpression()] = $impression;
+        }
+        self::assertSame(9, $history[$shockRoom]->getShockRoomAssessment()?->getGlasgowScore());
+        self::assertSame(150, $history[$shockRoom]->getShockRoomAssessment()?->getIgs2Score());
+        self::assertNull($history[$standard]->getShockRoomAssessment());
+
+        // UC8 (prochain sprint) : le retrait libère la place.
+        self::assertTrue($this->impressions->softDelete($shockRoom));
+        self::assertNull($this->impressions->findActiveShockRoomId(1));
+        self::assertSame([], (new ShockRoomAssessmentDao($this->pdo))->findByClinicalImpressions([$shockRoom]));
+    }
+
     public function testPathologiesAreListedAlphabetically(): void
     {
         $labels = array_map(
             static fn($p) => $p->getLabel(),
-            (new EpisodeDiagnosisDao($this->pdo))->pathologies()
+            (new PathologyDao($this->pdo))->findAll()
         );
 
         self::assertContains('Sepsis et choc septique', $labels);
@@ -497,6 +527,131 @@ final class EvaluationDaoTest extends TestCase
     }
 
     /** Fiche de déchocage complète : une fiche respiratoire et un bilan. */
+    public function testShockRoomAssessmentUpdateWritesOnlyIfTheAssessmentIsStillAsRead(): void
+    {
+        if ($this->impressions->findActiveShockRoomId(1) !== null) {
+            self::markTestSkipped('Le séjour 1 a déjà un bilan de déchocage actif dans cette base.');
+        }
+        $id = $this->impressions->insert($this->shockRoomImpression());
+        $read = $this->impressions->findById($id)?->getShockRoomAssessment();
+        self::assertNotNull($read);
+        $changed = static fn (int $glasgow, array $lesions): ShockRoomAssessment => new ShockRoomAssessment(
+            $read->getIdShockRoomAssessment(),
+            $id,
+            arrivalGrade: 'A',
+            glasgowScore: $glasgow,
+            hemocue1: 11.5,
+            crystalloidsVolumeMl: 1500,
+            capillaryRefillSeconds: 2.5,
+            cutaneousWounds: '3 orifices balistiques',
+            issScore: 34,
+            lesionDetails: $lesions,
+            igs2Score: 150
+        );
+        $newer = $changed(12, ['head' => 'HSD']);
+
+        self::assertTrue($this->impressions->updateShockRoomAssessment($newer, $read), 'UC7 : bilan tel que lu');
+        self::assertSame(12, $this->impressions->findById($id)?->getShockRoomAssessment()?->getGlasgowScore());
+        self::assertFalse(
+            $this->impressions->updateShockRoomAssessment($changed(7, []), $read),
+            'concurrence optimiste : modifié depuis la lecture, rien n\'est écrit'
+        );
+        $after = $this->impressions->findById($id)?->getShockRoomAssessment();
+        self::assertSame(12, $after?->getGlasgowScore());
+        self::assertSame(['head' => 'HSD'], $after?->getLesionDetails());
+        self::assertTrue(
+            $this->impressions->updateShockRoomAssessment($newer, $newer),
+            'réécriture identique : pas un conflit'
+        );
+
+        self::assertTrue($this->impressions->softDelete($id));
+        self::assertFalse($this->impressions->updateShockRoomAssessment($newer, $newer), 'bilan supprimé');
+    }
+
+    public function testRemovedImpressionIsListedThenRestoredWithTheObservationsRemovedWithIt(): void
+    {
+        if ($this->impressions->findActiveShockRoomId(1) !== null) {
+            self::markTestSkipped('Le séjour 1 a déjà un bilan de déchocage actif dans cette base.');
+        }
+        $id = $this->impressions->insert($this->shockRoomImpression());
+        self::assertFalse($this->impressions->restore($id), 'actif : rien à restaurer');
+        self::assertTrue($this->impressions->softDelete($id));
+
+        $removed = [];
+        foreach ($this->impressions->findRemovedByEpisodeOfCare(1) as $impression) {
+            $removed[(string) $impression->getIdClinicalImpression()] = $impression;
+        }
+        self::assertArrayHasKey($id, $removed, 'journal des évaluations supprimées');
+        self::assertNotNull($removed[$id]->getRemovedAt());
+        self::assertCount(1, $removed[$id]->getObservations(), 'contenu au moment de la suppression');
+        self::assertSame(9, $removed[$id]->getShockRoomAssessment()?->getGlasgowScore(), 'bilan lu aussi');
+        self::assertNotNull($this->impressions->findRemovedForUpdate($id));
+        self::assertNull($this->impressions->findRemovedForUpdate('999999'));
+
+        // Un autre bilan occupe la place : la contrainte refuse la restauration.
+        $other = $this->impressions->insert($this->shockRoomImpression());
+        try {
+            $this->impressions->restore($id);
+            self::fail('Second bilan actif : la contrainte uq_clinicalimpression_shockroom doit refuser.');
+        } catch (\PDOException $e) {
+            self::assertSame(1062, (int) ($e->errorInfo[1] ?? 0));
+        }
+        self::assertTrue($this->impressions->softDelete($other));
+
+        self::assertTrue($this->impressions->restore($id));
+        $restored = $this->impressions->findById($id);
+        self::assertNotNull($restored, 'de nouveau active');
+        self::assertCount(1, $restored->getObservations(), 'fiche rétablie avec elle');
+        self::assertSame($id, $this->impressions->findActiveShockRoomId(1));
+        self::assertFalse($this->impressions->restore($id), 'déjà restaurée');
+    }
+
+    public function testFollowUpNotesAreLoadedWithTheirImpression(): void
+    {
+        $id = $this->impressions->insert($this->standard('2030-03-01 08:00:00', 'Zzdao notes', 'A'));
+        $first = $this->impressions->insertNote(
+            new ClinicalImpressionNote(null, $id, 'PRA02', ClinicalImpressionNote::KIND_ANALYSIS_RESULT, 'ECBU')
+        );
+        $this->impressions->insertNote(
+            new ClinicalImpressionNote(null, $id, 'PRA01', ClinicalImpressionNote::KIND_TREATMENT_RESPONSE, 'Apyrexie')
+        );
+
+        $notes = $this->impressions->findById($id)?->getNotes() ?? [];
+        self::assertSame(['ECBU', 'Apyrexie'], array_map(
+            static fn (ClinicalImpressionNote $n): string => $n->getText(),
+            $notes
+        ), 'de la plus ancienne à la plus récente');
+        self::assertSame($first, $notes[0]->getIdClinicalImpressionNote());
+        self::assertSame('PRA02', $notes[0]->getIdPractitioner());
+        self::assertNotNull($notes[0]->getRecordedAt(), 'heure fixée par la base');
+        foreach ($this->impressions->findActiveByEpisodeOfCare(1) as $impression) {
+            if ($impression->getIdClinicalImpression() === $id) {
+                self::assertCount(2, $impression->getNotes(), 'chargées avec l\'historique');
+            }
+        }
+
+        try {
+            $this->impressions->insertNote(new ClinicalImpressionNote(null, $id, 'PRA02', 'INCONNU', 'x'));
+            self::fail('Type inconnu : la contrainte chk_clinicalimpressionnote_kind doit refuser.');
+        } catch (\PDOException) {
+            self::assertCount(2, $this->impressions->findById($id)?->getNotes() ?? []);
+        }
+    }
+
+    public function testActiveProtocolsOfThePathologiesAreFound(): void
+    {
+        $plans = (new PlanDefinitionDao($this->pdo))->findActiveByPathologies(['PTH01', 'PTH03', 'PTH01']);
+
+        self::assertSame(['PLD01'], array_map(
+            static fn ($plan): string => $plan->getIdPlanDefinition(),
+            $plans
+        ), 'PLD03 (PTH03) est retiré : non proposé');
+        self::assertSame('Sepsis et choc septique', $plans[0]->getPathology());
+        self::assertSame([], (new PlanDefinitionDao($this->pdo))->findActiveByPathologies([]));
+        self::assertSame('AVC ischémique', (new PathologyDao($this->pdo))->findById('PTH02')?->getLabel());
+        self::assertNull((new PathologyDao($this->pdo))->findById('PTH99'));
+    }
+
     private function shockRoomImpression(): ClinicalImpression
     {
         $at = new DateTimeImmutable('2030-03-01 10:00:00');

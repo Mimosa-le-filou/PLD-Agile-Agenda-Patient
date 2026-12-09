@@ -17,7 +17,11 @@ use Aura\Service\EvaluationService;
  *    fenêtre d'authentification factice du médecin (evaluation-form.js) (UC1) ;
  *  - GET /evaluations/edit?id=… : même formulaire, pré-rempli, avec l'empreinte de version (UC4) ;
  *  - POST /evaluations/update?id=… : modification ; 409 si l'évaluation a changé depuis l'ouverture (UC4) ;
- *  - POST /evaluations/delete (champ id) : suppression logique depuis le dossier, sans DELETE SQL (UC5).
+ *  - POST /evaluations/delete (champ id) : suppression logique depuis le dossier, sans DELETE SQL (UC5) ;
+ *  - POST /evaluations/restore (champ id) : restauration d'une évaluation supprimée par erreur (retour PO) ;
+ *  - POST /evaluations/notes/create (champ id) : observation complémentaire ajoutée après coup (retour PO).
+ *
+ * &restore=<trace> sur GET /evaluations/edit reprend l'ancienne valeur d'une modification (retour PO).
  *
  * Même fonctionnement que les prescriptions (CarePlanController) : jeton CSRF obligatoire (403 sinon),
  * validation serveur avant toute écriture, réponses JSON pour form.js — 422 {ok: false, errors: {champ:
@@ -109,7 +113,8 @@ final class EvaluationController
             View::error(400, 'Identifiant d\'évaluation manquant ou invalide.');
             return;
         }
-        $form = $this->evaluationService->editForm($id);
+        $restore = self::requestedEvaluation($_GET['restore'] ?? null);
+        $form = $this->evaluationService->editForm($id, $restore === null ? null : (int) $restore);
         if ($form === null) {
             View::error(404, sprintf(
                 'Aucune évaluation classique active ne porte l\'identifiant « %s » : elle n\'existe pas ou a été '
@@ -207,6 +212,82 @@ final class EvaluationController
             $id
         );
         header('Location: ' . $destination, true, 303);
+    }
+
+    /**
+     * POST /evaluations/restore : id, idPractitioner et password (authentification factice), csrf. Restaure une
+     * évaluation (classique ou bilan de déchocage) supprimée par erreur (retour PO du 02/12/2026). Succès : retour
+     * au dossier sur l'évaluation restaurée (JSON {ok, redirect} pour form.js, 303 sinon). Refus : 403, 404, 409
+     * (un autre bilan de déchocage est actif), 422.
+     */
+    public function restore(): void
+    {
+        if (!$this->checkCsrf()) {
+            return;
+        }
+        $id = self::requestedEvaluation($_POST['id'] ?? null);
+        if ($id === null) {
+            $this->respondWithDeleteError(new EvaluationRejected(
+                [EvaluationService::FORM_ERROR => 'Identifiant d\'évaluation manquant ou invalide.'],
+                EvaluationRejected::NOT_FOUND
+            ));
+            return;
+        }
+        try {
+            $result = $this->evaluationService->restore($id, [
+                'idPractitioner' => self::text($_POST['idPractitioner'] ?? null),
+                'password' => is_string($_POST['password'] ?? null) ? $_POST['password'] : '',
+            ]);
+        } catch (EvaluationRejected $e) {
+            $this->respondWithDeleteError($e);
+            return;
+        }
+
+        $this->redirect(sprintf(
+            '/sejour?id=%d&evaluation=%s&restored=1#evaluation-%s',
+            $result['idEpisodeOfCare'],
+            $id,
+            $id
+        ));
+    }
+
+    /**
+     * POST /evaluations/notes/create : id (évaluation), kind, text, idPractitioner et password (authentification
+     * factice), csrf. Observation complémentaire ajoutée après coup (retour d'analyses, réaction au traitement ;
+     * retour PO du 02/12/2026). Succès : retour au dossier sur l'évaluation. Refus : 403, 404, 422.
+     */
+    public function addNote(): void
+    {
+        if (!$this->checkCsrf()) {
+            return;
+        }
+        $id = self::requestedEvaluation($_POST['id'] ?? null);
+        if ($id === null) {
+            $this->respondWithDeleteError(new EvaluationRejected(
+                [EvaluationService::FORM_ERROR => 'Identifiant d\'évaluation manquant ou invalide.'],
+                EvaluationRejected::NOT_FOUND
+            ));
+            return;
+        }
+        try {
+            $result = $this->evaluationService->addNote($id, [
+                'kind' => self::text($_POST['kind'] ?? null),
+                'text' => self::text($_POST['text'] ?? null),
+                'idPractitioner' => self::text($_POST['idPractitioner'] ?? null),
+                'password' => is_string($_POST['password'] ?? null) ? $_POST['password'] : '',
+            ]);
+        } catch (EvaluationRejected $e) {
+            $this->respondWithDeleteError($e);
+            return;
+        }
+
+        $this->redirect(sprintf(
+            '/sejour?id=%d&evaluation=%s&note=%s#evaluation-%s',
+            $result['idEpisodeOfCare'],
+            $id,
+            $result['id'],
+            $id
+        ));
     }
 
     /**

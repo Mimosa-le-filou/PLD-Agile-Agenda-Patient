@@ -17,6 +17,7 @@ DROP TABLE IF EXISTS MedicationRequest; -- PrescriptionMedicament ->[Medication,
 DROP TABLE IF EXISTS ServiceRequest; -- PrescriptionSoin ->[ActivityDefinition,CarePlan,Practitioner]
 DROP TABLE IF EXISTS CarePlan; -- Prescription ->[Practitioner,EpisodeOfCare,PlanDefinition,ClinicalImpression]
 DROP TABLE IF EXISTS EpisodeDiagnosis; -- DiagnosticSéjour ->[EpisodeOfCare,ClinicalImpression,Pathology]
+DROP TABLE IF EXISTS ClinicalImpressionNote; -- ObservationComplémentaire ->[ClinicalImpression,Practitioner]
 DROP TABLE IF EXISTS ShockRoomAssessment; -- BilanDéchocage ->[ClinicalImpression]
 DROP TABLE IF EXISTS ClinicalObservation; -- ObservationClinique ->[ClinicalImpression]
 DROP TABLE IF EXISTS ClinicalImpression; -- ÉvaluationMédicale ->[EpisodeOfCare,Practitioner]
@@ -411,6 +412,29 @@ CREATE TABLE ShockRoomAssessment( -- Bilan de déchocage
     CONSTRAINT uq_shockroom_impression UNIQUE (idClinicalImpression),
     CONSTRAINT fk_clinicalimpression_shockroom FOREIGN KEY (idClinicalImpression)
         REFERENCES ClinicalImpression(idClinicalImpression)
+);
+
+-- Observation complémentaire d'une évaluation (HL7 FHIR ClinicalImpression.note, Annotation ; retour PO du
+-- 02/12/2026) : note datée et signée ajoutée APRÈS l'évaluation par un médecin, sans la modifier (retour
+-- d'analyses, réaction au traitement, autre point de suivi). Facultative ; tracée dans AuditEvent. removedAt :
+-- suppression logique (RG10), prévue pour la suite (aucun écran ne retire encore une observation).
+CREATE TABLE ClinicalImpressionNote( -- Observation complémentaire
+    idClinicalImpressionNote VARCHAR(20) PRIMARY KEY,
+    idClinicalImpression VARCHAR(20) NOT NULL,
+    idPractitioner VARCHAR(20) NOT NULL,
+    kind VARCHAR(20) NOT NULL,
+    text TEXT NOT NULL,
+    recordedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    removedAt DATETIME NULL,
+
+    CONSTRAINT chk_clinicalimpressionnote_kind CHECK (
+        BINARY kind IN ('ANALYSIS_RESULT', 'TREATMENT_RESPONSE', 'OTHER')
+    ),
+    INDEX idx_clinicalimpressionnote_impression (idClinicalImpression, recordedAt),
+    CONSTRAINT fk_clinicalimpression_note FOREIGN KEY (idClinicalImpression)
+        REFERENCES ClinicalImpression(idClinicalImpression),
+    CONSTRAINT fk_practitioner_clinicalimpressionnote FOREIGN KEY (idPractitioner)
+        REFERENCES Practitioner(idPractitioner)
 );
 
 -- Diagnostic d'un séjour (Encounter.diagnosis / Condition en HL7 FHIR) : une pathologie du référentiel Pathology

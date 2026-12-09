@@ -47,11 +47,16 @@ class View
         echo self::render('layouts/main', compact('content', 'title', 'scripts'));
     }
 
-    /** Page d'erreur applicative (400 paramètre invalide, 404 séjour inexistant…) dans le layout commun. */
-    public static function error(int $code, string $message): void
+    /**
+     * Page d'erreur applicative (400 paramètre invalide, 404 séjour inexistant…) dans le layout commun.
+     *
+     * @param ?array{href: string, label: string} $link lien utile en plus du retour à la liste des patients
+     *        (ex. 409 : « Voir le bilan de déchocage existant »)
+     */
+    public static function error(int $code, string $message, ?array $link = null): void
     {
         http_response_code($code);
-        self::page('error', ['code' => $code, 'message' => $message], 'AURA - Erreur ' . $code);
+        self::page('error', ['code' => $code, 'message' => $message, 'link' => $link], 'AURA - Erreur ' . $code);
     }
 
     /** Échappe une valeur pour l'HTML (texte et attributs, guillemets compris), en UTF-8. */

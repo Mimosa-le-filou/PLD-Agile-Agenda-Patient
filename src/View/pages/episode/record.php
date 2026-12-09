@@ -48,6 +48,10 @@ use Aura\Service\RecordSectionService;
  * @var ?int $evaluationChanges nombre de champs modifiés (UC4) si $savedEvaluation vient d'être modifiée
  * @var bool $evaluationRemoved une évaluation vient d'être supprimée (UC5, retour sans JavaScript)
  * @var array<string, string> $evaluationDoctors médecins habilités : fenêtre de suppression d'une évaluation
+ * @var bool $evaluationRestored / $evaluationNoteAdded évaluation restaurée / complétée (retour PO, message)
+ * @var list<array<string, mixed>> $removedEvaluations évaluations supprimées (journal, retour PO), [] par défaut
+ * @var ?array<string, mixed> $diagnosisBlock bloc « Diagnostics du séjour » (US-07,
+ *      DiagnosisService::forEpisode()), null par défaut (bloc non affiché)
  */
 $allergyError = $allergyError ?? null;
 $sections = $sections ?? [];
@@ -62,6 +66,7 @@ $currentEpisode = $currentEpisode ?? null;
 $evaluationsEnabled = $evaluationsEnabled ?? false;
 $evaluations = $evaluations ?? [];
 $savedEvaluation = $savedEvaluation ?? null;
+$diagnosisBlock = $diagnosisBlock ?? null;
 // Crayon « Modifier » d'une partie entière, à côté du titre de la partie.
 $partEditButton = static fn (string $part, string $title): string =>
     '<button type="button" class="part-edit" data-part-edit="' . View::e($part) . '" aria-label="Modifier la partie : '
@@ -142,6 +147,7 @@ if ($editable) {
             ['href' => '#titre-dossier-complet', 'label' => 'Dossier complet', 'children' => $subParts],
         ],
         $evaluationsEnabled ? [['href' => '#titre-evaluations', 'label' => 'Évaluations et suivi']] : [],
+        $diagnosisBlock !== null ? [['href' => '#titre-diagnostics', 'label' => 'Diagnostics du séjour']] : [],
         [
             ['href' => '#titre-sejours', 'label' => 'Séjours du patient'],
             ['href' => '#titre-prescriptions', 'label' => 'Prescriptions en cours'],
@@ -440,11 +446,24 @@ if ($editable) {
             'evaluations' => $evaluations,
             'savedEvaluation' => $savedEvaluation,
             'evaluationChanges' => $evaluationChanges ?? null,
+            'evaluationRestored' => $evaluationRestored ?? false,
+            'evaluationNoteAdded' => $evaluationNoteAdded ?? false,
             'evaluationRemoved' => $evaluationRemoved ?? false,
+            'removedEvaluations' => $removedEvaluations ?? [],
+            'diagnosisBlock' => $diagnosisBlock,
             'doctors' => $evaluationDoctors ?? [],
             'csrfToken' => $csrfToken ?? '',
             'idEpisodeOfCare' => $idEpisodeOfCare,
             'ongoing' => $episodeOfCare['ongoing'],
+        ]) ?>
+    <?php endif; ?>
+
+    <?php if ($diagnosisBlock !== null) : ?>
+        <?= View::render('components/diagnoses', [
+            'block' => $diagnosisBlock,
+            'idEpisodeOfCare' => $idEpisodeOfCare,
+            'ongoing' => $episodeOfCare['ongoing'],
+            'csrfToken' => $csrfToken ?? '',
         ]) ?>
     <?php endif; ?>
 

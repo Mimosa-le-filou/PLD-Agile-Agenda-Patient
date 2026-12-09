@@ -7,6 +7,7 @@ namespace Aura\Controller;
 use Aura\Core\Csrf;
 use Aura\Core\View;
 use Aura\Service\CarePlanService;
+use Aura\Service\DiagnosisService;
 use Aura\Service\PlanDefinitionService;
 use Aura\Service\PrescriptionRejected;
 use DateTimeImmutable;
@@ -35,9 +36,14 @@ final class CarePlanController
     /** form.js envoie les formulaires (AJAX) ; care-plan.js anime les listes et le panier de B3. */
     private const FORM_SCRIPTS = ['/js/form.js', '/js/care-plan.js'];
 
+    /**
+     * $diagnosisService (US-07) : protocoles de soins suggérés par les diagnostics actifs du séjour, proposés en
+     * tête de l'écran B3 ; sans lui, l'encart n'est pas affiché.
+     */
     public function __construct(
         private CarePlanService $carePlanService,
-        private PlanDefinitionService $planDefinitionService
+        private PlanDefinitionService $planDefinitionService,
+        private ?DiagnosisService $diagnosisService = null
     ) {
     }
 
@@ -259,6 +265,10 @@ final class CarePlanController
             $form + [
                 'formError' => $formError,
                 'planDefinitions' => $this->planDefinitionService->activePlans(),
+                // Encart « Protocoles de soins suggérés » (diagnostics provisoires ou confirmés du séjour).
+                'suggestedProtocols' => $this->diagnosisService?->getSuggestedPlanDefinitions(
+                    (string) ($form['idEpisodeOfCare'] ?? '')
+                ),
                 'csrfToken' => Csrf::token(),
             ],
             $this->title('Nouvelles prescriptions', $form),

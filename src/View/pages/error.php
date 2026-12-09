@@ -8,7 +8,9 @@ use Aura\Core\View;
  *
  * @var int $code code HTTP déjà envoyé
  * @var string $message explication lisible par le soignant
+ * @var ?array{href: string, label: string} $link lien utile (ex. bilan existant en 409), null par défaut
  */
+$link = $link ?? null;
 ?>
 <section class="error" role="alert">
     <h1 class="form-title">
@@ -16,5 +18,10 @@ use Aura\Core\View;
         Erreur <?= View::e($code) ?>
     </h1>
     <p><?= View::e($message) ?></p>
-    <p><a class="button button--secondary" href="/patients">Retour à la liste des patients</a></p>
+    <p>
+        <?php if ($link !== null) : ?>
+            <a class="button" href="<?= View::e($link['href']) ?>"><?= View::e($link['label']) ?></a>
+        <?php endif; ?>
+        <a class="button button--secondary" href="/patients">Retour à la liste des patients</a>
+    </p>
 </section>

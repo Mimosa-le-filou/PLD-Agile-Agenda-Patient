@@ -70,6 +70,23 @@ final class ShockRoomAssessment
     ];
 
     /**
+     * Régions du « Bilan lésionnel complet » de l'écran du service (captures du 24/11/2026) => libellé : clés du
+     * JSON lesionDetails ({"abdominal": "Pneumopéritoine ; perforation digestive", …}), une par région renseignée.
+     */
+    public const LESION_REGIONS = [
+        'head' => 'Traumatisme crânien',
+        'maxillofacial' => 'Traumatisme maxillo-facial',
+        'thoracic' => 'Traumatisme thoracique',
+        'rightUpperLimb' => 'Traumatisme membre supérieur droit',
+        'leftUpperLimb' => 'Traumatisme membre supérieur gauche',
+        'abdominal' => 'Traumatisme abdominal',
+        'pelvis' => 'Traumatisme du bassin',
+        'spine' => 'Traumatisme du rachis',
+        'rightLowerLimb' => 'Traumatisme membre inférieur droit',
+        'leftLowerLimb' => 'Traumatisme membre inférieur gauche',
+    ];
+
+    /**
      * @param array<int|string, mixed> $lesionDetails bilan lésionnel structuré (JSON), [] si non saisi
      */
     public function __construct(
@@ -389,7 +406,7 @@ final class ShockRoomAssessment
     }
 
     /**
-     * Bilan lésionnel structuré (colonne JSON) : liste de lésions, [] si non saisi.
+     * Bilan lésionnel structuré (colonne JSON) : région de LESION_REGIONS => description, [] si non saisi.
      *
      * @return array<int|string, mixed>
      */

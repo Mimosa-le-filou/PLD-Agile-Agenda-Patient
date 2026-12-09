@@ -120,6 +120,10 @@ Toutes les autres écritures suivent le même schéma : jeton CSRF, contrôleur 
 | Édition en ligne d'un champ | `POST /sejour/champ/modifier` | `RecordController::update()` | `RecordEditService` ; authentification factice d'un médecin par `RecordSectionService::inlineAuthor()` | `inline-edit.js`, `part-edit.js` (fenêtre de validation) |
 | Partie du dossier, fin de séjour, décès | `POST /sejour/partie/modifier`, `/sejour/cloturer`, `/sejour/deces` | `RecordController::updatePart()`, `endStay()`, `declareDeath()` | `RecordSectionService` | `components/part_form.php` ; `part-edit.js` |
 | Évaluation médicale classique (UC1) | `GET /evaluations/new`, `POST /evaluations/create` (`?idEpisodeOfCare=`) | `EvaluationController::newForm()`, `create()` ; historique : `EpisodeOfCareController::show()` | `EvaluationService` (validation pure, création transactionnelle, trace AuditEvent, historique) | `pages/evaluation/form.php`, `components/evaluation_history.php` ; `form.js`, `form-sections.js`, `evaluation-form.js` |
+| Bilan de déchocage (UC2) | `GET /evaluations/shock-room/new`, `POST /evaluations/shock-room/create` (`?idEpisodeOfCare=`) | `ShockRoomController::newForm()`, `create()` ; lecture dans l'historique : `EpisodeOfCareController::show()` | `ShockRoomService` (champs et blocs de l'écran, validation pure, 409 si un bilan est actif, création transactionnelle, trace AuditEvent, `presentSections()` pour l'UC6) | `pages/evaluation/shock-room-form.php`, `components/evaluation_history.php` ; `form.js`, `form-sections.js`, `evaluation-form.js` |
+| Modifier / supprimer un bilan de déchocage (UC7, UC8) | `GET /evaluations/shock-room/edit?id=`, `POST /evaluations/shock-room/update?id=`, `POST /evaluations/shock-room/delete` | `ShockRoomController::editForm()`, `update()`, `delete()` | `ShockRoomService::update()` (empreinte `fingerprint()`, 409, trace par champ), `softDelete()` (RG10, libère `shockRoomKey`) | `pages/evaluation/shock-room-form.php` (mode modification), `components/evaluation_history.php` ; `evaluation-form.js`, `evaluation-delete.js` |
+| Évaluations supprimées, restauration, observations complémentaires, revenir à une valeur (retours PO du 02/12/2026) | `POST /evaluations/restore`, `POST /evaluations/notes/create`, `&restore=` sur les formulaires de modification | `EvaluationController::restore()`, `addNote()`, `editForm()` ; `ShockRoomController::editForm()` | `EvaluationService::removedHistory()`, `restore()`, `addNote()`, `restoredValue()`, `presentTrail()` | `components/evaluation_history.php`, `evaluation_trail.php`, `restored_value.php`, `doctor_auth.php` ; `dialog-form.js`, `form.js` |
+| Diagnostics du séjour (US-07) | `POST /diagnoses/create`, `/diagnoses/status`, `/diagnoses/delete`, `GET /diagnoses/suggested-protocols` | `DiagnosisController` ; bloc du dossier : `EpisodeOfCareController::show()` ; encart B3 : `CarePlanController::newForm()` | `DiagnosisService` (statuts, transitions, doublons 409, retrait RG10, protocoles suggérés) | `components/diagnoses.php`, `diagnosis_create_form.php`, `diagnosis_trail.php`, `pages/careplan/form.php` ; `dialog-form.js`, `care-plan.js` |
 | Modifier / supprimer une évaluation (UC4, UC5) | `GET /evaluations/edit?id=`, `POST /evaluations/update?id=`, `POST /evaluations/delete` | `EvaluationController::editForm()`, `update()`, `delete()` | `EvaluationService::updateStandard()` (empreinte de version, 409, trace par champ), `softDelete()` (RG10) | `pages/evaluation/form.php` (mode modification), `components/evaluation_history.php` ; `evaluation-form.js`, `evaluation-delete.js` |
 | Prescriptions | `GET /care-plans`, `/care-plans/new`, `/care-plans/protocol-lines` ; `POST /care-plans/create`, `/validate`, `/stop` | `CarePlanController` | `CarePlanService`, `PlanDefinitionService` (protocoles) | `pages/careplan/list.php`, `pages/careplan/form.php` (écran B3) ; `care-plan.js`, `form.js` |
 | Agenda du patient, jour et semaine | `GET /agenda-patient?id=&date=&vue=semaine` | `EpisodeOfCareController::getAgenda()` | `AgendaService::getAgenda()`, `presentDay()`, `presentWeek()` | `pages/episode/patient-agenda.php`, `components/agenda_table.php` ; `agenda.js`, `auto-submit.js` |
@@ -197,6 +201,16 @@ ou dans le commentaire de la constante concernée.
   rotation, prochain soin, puis lit (`AgendaService::presentBoard()`).
 - **Allergies de l'agenda du service** : affichées seulement dans le panneau du lit choisi et dans la fenêtre
   de validation, pas sur chaque ligne.
+- **Statuts des diagnostics** (US-07) : Provisoire, Confirmé, Résolu, Écarté, déduits des deux colonnes FHIR ;
+  changements admis dans `EpisodeDiagnosis::TRANSITIONS` (provisoire → confirmé ou écarté, confirmé → résolu,
+  écarté ou provisoire, résolu → confirmé, écarté → provisoire). Seuls les diagnostics provisoires ou confirmés
+  suggèrent des protocoles.
+- **Restauration d'une évaluation supprimée** : non prévue par la spécification, ajoutée sur le retour PO du
+  02/12/2026 (« si erreur, pouvoir revenir en arrière »). Seules les fiches retirées avec l'évaluation reviennent.
+- **« Conclusion dans notre bilan »** (retour PO) : compris comme le rappel des diagnostics retenus à l'issue de
+  chaque évaluation, sous sa conclusion.
+- **Séjour clos** : modifier, supprimer ou restaurer une évaluation, y ajouter une observation et changer le statut
+  d'un diagnostic restent possibles ; créer une évaluation ou poser un diagnostic exige un séjour en cours.
 - **Valeurs calculées du dossier** (surface corporelle, poids théorique, volume courant) :
   `DerivedMeasuresService`, formules sourcées dans le code, indicatives.
 
@@ -205,7 +219,8 @@ ou dans le commentaire de la constante concernée.
 - **Authentification factice** : il n'y a ni compte, ni session
   utilisateur, ni mot de passe vérifié. Les écrans qui engagent un praticien (édition en ligne d'un champ, partie du
   dossier, fin de séjour, décès, enregistrement par un médecin, validation ou arrêt d'une prescription, action
-  sur un soin) demandent de choisir un praticien et de
+  sur un soin, création, modification, suppression ou restauration d'une évaluation ou d'un bilan de déchocage,
+  observation complémentaire, diagnostic du séjour) demandent de choisir un praticien et de
   saisir un mot de passe quelconque. L'auteur enregistré dans `AuditEvent` et dans les colonnes `idValidator`,
   `idStoppedBy` est donc déclaratif. « Mon planning » se choisit dans une liste.
 - **CSRF** : protection présente sur tous les POST, mais minimale (`Csrf`) : un seul jeton par session PHP, pas
@@ -228,6 +243,8 @@ ou dans le commentaire de la constante concernée.
 - **JavaScript non testé automatiquement** : les suites PHPUnit ne l'exécutent pas.
 - **Pas de migrations versionnées** : `database/migrations/` contient des scripts datés et rejouables, à appliquer à
   la main sur une base existante dans l'ordre de leurs noms ; sinon recréer la base depuis `schema.sql`.
+- **Observations complémentaires non retirables** : la table `ClinicalImpressionNote` a un `removedAt`, mais aucun
+  écran ne retire encore une observation saisie par erreur.
 - **OpenEMR** : aucune interconnexion (hors périmètre du premier lot).
 
 ## 8. Ajouter une page ou une règle
@@ -312,6 +329,7 @@ Les acronymes et les termes techniques ou métier employés dans ce document.
 | Debian | Distribution Linux de la VM de démonstration (Debian 13 fournit PHP 8.4 et MariaDB 11.8). |
 | Déclaration du décès | Action réservée à un médecin (authentification factice) : le patient est marqué décédé, le séjour en cours se termine à l'heure du décès et ses soins encore prévus sont annulés (`POST /sejour/deces`). |
 | Dette technique | Défaut ou raccourci connu, laissé volontairement pour plus tard. |
+| Diagnostic du séjour | Pathologie du référentiel retenue pendant un séjour (table `EpisodeDiagnosis`), souvent à l'issue d'une évaluation. Statut Provisoire, Confirmé, Résolu ou Écarté ; un diagnostic provisoire ou confirmé suggère les protocoles de sa pathologie. |
 | Données de démo | Jeu de données fictives de `database/test.sql`, dont le jour de référence est le mercredi 14 octobre 2026. `database/demo-today.sql` le recale sur le jour courant pour une démonstration. |
 | Dossier de cadrage | Document de départ du projet, dans Notion : besoins du service, règles de gestion RG1 à RG10, modèle de données. |
 | Édition en ligne | Modification d'un seul champ du dossier directement dans la page (crayon, puis « Confirmer »). Elle passe par l'authentification factice d'un médecin et est tracée. |
@@ -355,6 +373,7 @@ Les acronymes et les termes techniques ou métier employés dans ce document.
 | Mon planning | Écran d'un soignant : les soins des patients de ses équipes pendant une rotation, avec les mêmes actions que l'agenda. |
 | MVC | Modèle, Vue, Contrôleur : découpage du code entre données et règles (modèle : services, DAO, entités), affichage (vues) et traitement de la requête (contrôleurs). |
 | Notion | Outil de documentation en ligne où se trouvent le cahier des charges, le dossier de cadrage et le backlog (lien en tête du README). |
+| Observation complémentaire | Note datée et signée ajoutée après coup à une évaluation par un médecin (retour d'analyses, réaction au traitement), sans modifier l'évaluation (table `ClinicalImpressionNote`). |
 | OpenEMR | Logiciel libre de dossier patient. AURA n'y est pas connecté : c'est hors périmètre. |
 | Ordonnance | Ensemble de lignes de prescription enregistrées ensemble pour un séjour (table `CarePlan`). Elle est validée en bloc par un médecin. |
 | Panneau du lit | Zone à côté du tableau des lits de l'agenda du service, qui détaille le patient choisi (`?sejour=`) : allergies, référent, soins de la rotation avec leurs actions. |
@@ -379,6 +398,7 @@ Les acronymes et les termes techniques ou métier employés dans ce document.
 | Redirection après POST | Après une écriture réussie, le serveur répond par une redirection (303) vers une page GET. Recharger la page n'envoie donc pas une seconde fois les données. |
 | Référentiel | Liste de valeurs de référence communes (services, médicaments, substances, types de soin, praticiens), chargée par `database/test.sql`. |
 | Requête préparée | Requête SQL envoyée à la base séparément de ses valeurs. Une valeur saisie ne peut donc jamais être exécutée comme du SQL (protection contre l'injection SQL). |
+| Restauration | Annulation, par un médecin, de la suppression logique d'une évaluation faite par erreur ; tracée dans `AuditEvent`. |
 | RG (RG1 à RG10) | Règle de gestion : règle métier numérotée du dossier de cadrage. Leur énoncé et le code qui les applique sont dans `docs/REPRISE.md`, leurs tests dans `docs/TESTS.md`. |
 | Rotation | Période de travail d'une équipe soignante. AURA en a trois par jour : matin de 6 h à 14 h, après-midi de 14 h à 22 h, nuit de 22 h à 6 h (`CareTeam::SHIFTS`, bornes à confirmer avec le service). Paramètre d'URL `rotation`. |
 | Schéma | Structure de la base (tables, colonnes, contraintes), entièrement décrite par `database/schema.sql`. |

@@ -78,7 +78,11 @@ corps du POST). Détail des réponses, des jetons CSRF et de l'authentification 
 | Modifications du dossier (JSON) | `POST /sejour/champ/modifier` (un champ), `POST /sejour/partie/modifier` (une partie), `POST /sejour/cloturer` (fin de séjour), `POST /sejour/deces` (décès, qui termine le séjour) |
 | Évaluation médicale classique (UC1) | `GET /evaluations/new?idEpisodeOfCare=`, `POST /evaluations/create?idEpisodeOfCare=` (JSON pour `form.js`) ; historique dans le dossier, section « Évaluations et suivi » |
 | Modifier une évaluation (UC4) | `GET /evaluations/edit?id=`, `POST /evaluations/update?id=` (concurrence optimiste : 409 si modifiée entre-temps ; une trace par champ) |
+| Bilan de déchocage (UC2) | `GET /evaluations/shock-room/new?idEpisodeOfCare=`, `POST /evaluations/shock-room/create?idEpisodeOfCare=` (un seul bilan actif par séjour : 409 sinon ; bornes Glasgow, IGS II, ISS : 422) |
+| Modifier / supprimer un bilan de déchocage (UC7, UC8) | `GET /evaluations/shock-room/edit?id=`, `POST /evaluations/shock-room/update?id=` (409 si modifié entre-temps ; une trace par champ), `POST /evaluations/shock-room/delete` (suppression logique, libère la place d'un nouveau bilan) |
 | Supprimer une évaluation (UC5) | `POST /evaluations/delete` (suppression logique `removedAt`, aucun DELETE SQL, trace d'annulation) |
+| Suivi des évaluations (retours PO) | `POST /evaluations/restore` (restaurer une évaluation supprimée par erreur), `POST /evaluations/notes/create` (observation complémentaire), `GET /evaluations/edit?id=&restore=` et `/evaluations/shock-room/edit?id=&restore=` (revenir à une ancienne valeur) |
+| Diagnostics du séjour (US-07) | `POST /diagnoses/create?idEpisodeOfCare=`, `POST /diagnoses/status`, `POST /diagnoses/delete`, `GET /diagnoses/suggested-protocols?idEpisodeOfCare=` (JSON) ; protocoles suggérés aussi dans l'écran B3 |
 | Prescriptions | `GET /care-plans?idEpisodeOfCare=`, `GET /care-plans/new?idEpisodeOfCare=`, `POST /care-plans/create?idEpisodeOfCare=`, `POST /care-plans/validate?idEpisodeOfCare=`, `POST /care-plans/stop?idEpisodeOfCare=`, `GET /care-plans/protocol-lines?idPlanDefinition=&startDate=` (JSON) |
 | Agenda du patient | `GET /agenda-patient?id=` (ou `?numSejour=`), `&date=AAAA-MM-JJ`, `&vue=semaine` |
 | Action sur un soin | `POST /agenda-patient/soin` (réalisé, non effectué, note) |
@@ -471,9 +475,22 @@ courant (`database/demo-today.sql`, voir l'installation) : les dates ci-dessous 
     l'admission, ni par son IPP `100000004` (qui reste réservé). « Supprimer » sur Marge Simpson (séjour en cours)
     affiche le motif du refus, sans bouton de confirmation ; un patient dont un soin a été réalisé est refusé de
     la même façon. Aussi accessible depuis `/patients/modifier?id=`.
-12. **Génération de l'agenda** : `php bin/generate-agenda.php` deux fois de suite → la seconde
+12. **Évaluations médicales et bilan de déchocage** : `/sejour?id=1`, section « Évaluations et suivi ».
+    « Nouvelle évaluation » (classique par systèmes) puis « Bilan de déchocage » (un seul actif par séjour) →
+    « Valider » → médecin et mot de passe quelconque. Déplier une carte : « Modifier » (les champs changés sont
+    repérés ; deux onglets qui modifient la même évaluation : le second reçoit « Conflit de modification »),
+    « Suivi des modifications » avec l'ancienne et la nouvelle valeur et « Revenir à cette valeur », « Ajouter une
+    observation » (retour d'analyses, réaction au traitement), « Supprimer… » → l'évaluation passe dans
+    « Évaluations supprimées » en bas de la section, d'où « Restaurer… » la fait revenir.
+13. **Diagnostics et protocoles suggérés** : sur une évaluation, « Poser un diagnostic » → « Sepsis et choc
+    septique », provisoire → le diagnostic apparaît dans « Diagnostics du séjour » et dans la conclusion de
+    l'évaluation ; « Changer le statut » (confirmé, puis résolu). Tant qu'il est provisoire ou confirmé, le
+    protocole « Choc septique : prise en charge initiale » est suggéré dans le dossier et dans « Nouvelles
+    prescriptions », où « Appliquer » le choisit dans les listes. « Retirer… » le range dans « Diagnostics
+    retirés ».
+14. **Génération de l'agenda** : `php bin/generate-agenda.php` deux fois de suite → la seconde
     exécution affiche « 0 soin créé » ; l'agenda des séjours en cours est rempli jusqu'à J + 7.
-13. **Accessibilité** : parcourir le formulaire d'admission et le dossier au clavier seul (Tab, Entrée, Échap,
+15. **Accessibilité** : parcourir le formulaire d'admission et le dossier au clavier seul (Tab, Entrée, Échap,
     flèches dans la liste de suggestions) ; `?theme=light` ou `?theme=dark` pour forcer le thème.
 
 ## Zone dépannage rapide
@@ -488,6 +505,7 @@ courant (`database/demo-today.sql`, voir l'installation) : les dates ci-dessous 
 | `git pull` refusé sur la VM (`untracked working tree files would be overwritten`) | Un fichier a été créé à la main sur la VM (souvent `composer.lock`) : supprimez-le, puis relancez le déploiement.                                                                                 |
 | Le CI échoue sur « Style de code »                                                | Lancez `composer cs:fix` en local, committez, poussez. Un simple avertissement (ligne > 120 caractères) suffit.                                                                                   |
 | `Unknown column 'medicalHistory'` ou page d'accueil sans liste de services        | Base locale non migrée : rejouez tous les fichiers `database/migrations/*.sql` dans l'ordre de leurs noms (section Installation, étape 3), ou recréez la base avec `schema.sql` + `test.sql`. |
+| Dossier du séjour en erreur, `Table 'ClinicalImpressionNote' doesn't exist` dans les journaux | Base non migrée depuis le sprint 5 : jouez `database/migrations/2026-12-07-observations-complementaires.sql`. |
 | « Session expirée » lors d'une modification en place du dossier                   | Le jeton de session a changé (cookies effacés, `session.save_path` illisible sur la VM) : rechargez la page. Vérifiez que PHP peut écrire dans son dossier de sessions.                            |
 | Les tests avec base sont tous « skipped »                                         | Normal sans `DB_HOST` : créez la base `aura_test` et exportez les variables `DB_*` (voir `docs/TESTS.md`).                                                                                        |
 | La police ou les icônes ne s'affichent pas sur la VM                              | Vérifiez que `public/fonts/` est déployé et servi (`curl -I http://localhost/fonts/source-sans-3-latin.woff2`). Aucun CDN n'est utilisé.                                                        |

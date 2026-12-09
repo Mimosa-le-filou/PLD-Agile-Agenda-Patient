@@ -15,11 +15,13 @@ declare(strict_types=1);
 
 use Aura\Controller\CareController;
 use Aura\Controller\CarePlanController;
+use Aura\Controller\DiagnosisController;
 use Aura\Controller\EpisodeOfCareController;
 use Aura\Controller\EvaluationController;
 use Aura\Controller\PatientController;
 use Aura\Controller\RecordController;
 use Aura\Controller\ServiceController;
+use Aura\Controller\ShockRoomController;
 use Aura\Controller\TeamController;
 use Aura\Core\ConfigurationException;
 use Aura\Core\Database;
@@ -32,8 +34,10 @@ use Aura\Dao\AuditEventDao;
 use Aura\Dao\CarePlanDao;
 use Aura\Dao\CareTeamDao;
 use Aura\Dao\ClinicalImpressionDao;
+use Aura\Dao\EpisodeDiagnosisDao;
 use Aura\Dao\EpisodeOfCareDao;
 use Aura\Dao\MedicationDao;
+use Aura\Dao\PathologyDao;
 use Aura\Dao\PatientDao;
 use Aura\Dao\PlanDefinitionDao;
 use Aura\Dao\ReferenceDataDao;
@@ -45,6 +49,7 @@ use Aura\Service\AllergyIntoleranceService;
 use Aura\Service\AppointmentService;
 use Aura\Service\CarePlanService;
 use Aura\Service\CareTeamService;
+use Aura\Service\DiagnosisService;
 use Aura\Service\EpisodeOfCareService;
 use Aura\Service\EvaluationService;
 use Aura\Service\IppSearchService;
@@ -56,6 +61,7 @@ use Aura\Service\PatientUpdateService;
 use Aura\Service\PlanDefinitionService;
 use Aura\Service\RecordEditService;
 use Aura\Service\RecordSectionService;
+use Aura\Service\ShockRoomService;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
@@ -192,9 +198,53 @@ try {
         );
     };
 
+    // Bilan de déchocage (UC2) : mêmes dépendances que l'évaluation classique (le bilan est une évaluation
+    // SHOCK_ROOM et son ShockRoomAssessment, enregistrés par ClinicalImpressionDao).
+    $shockRoomService = static function (PDO $pdo): ShockRoomService {
+        return new ShockRoomService(
+            new ClinicalImpressionDao($pdo),
+            new AuditEventDao($pdo),
+            new Transaction($pdo),
+            new PatientRecordService(
+                new EpisodeOfCareDao($pdo),
+                new PatientDao($pdo),
+                new AllergyIntoleranceDao($pdo),
+                new SubstanceDao($pdo),
+                new DateTimeImmutable('today'),
+                new ReferenceDataDao($pdo)
+            ),
+            new ReferenceDataDao($pdo),
+            new DateTimeImmutable('now')
+        );
+    };
+
+    // Diagnostics du séjour (US-07) : diagnostics et pathologies, protocoles suggérés (PlanDefinition), évaluation
+    // d'origine, trace AuditEvent, séjour en cours et médecins habilités (authentification factice).
+    $diagnosisService = static function (PDO $pdo): DiagnosisService {
+        return new DiagnosisService(
+            new EpisodeDiagnosisDao($pdo),
+            new PathologyDao($pdo),
+            new PlanDefinitionDao($pdo),
+            new ClinicalImpressionDao($pdo),
+            new AuditEventDao($pdo),
+            new Transaction($pdo),
+            new PatientRecordService(
+                new EpisodeOfCareDao($pdo),
+                new PatientDao($pdo),
+                new AllergyIntoleranceDao($pdo),
+                new SubstanceDao($pdo),
+                new DateTimeImmutable('today'),
+                new ReferenceDataDao($pdo)
+            ),
+            new ReferenceDataDao($pdo),
+            new DateTimeImmutable('now')
+        );
+    };
+
     $episodeOfCareController = static function () use (
         $recordEditService,
-        $evaluationService
+        $evaluationService,
+        $diagnosisService
     ): EpisodeOfCareController {
         $pdo = Database::get();
         $patientRecordService = new PatientRecordService(
@@ -223,7 +273,9 @@ try {
             ),
             recordEditService: $recordEditService(),
             // Section « Évaluations et suivi » du dossier (UC3, lecture seule) et bouton « Nouvelle évaluation ».
-            evaluationService: $evaluationService($pdo)
+            evaluationService: $evaluationService($pdo),
+            // Bloc « Diagnostics du séjour » (US-07).
+            diagnosisService: $diagnosisService($pdo)
         );
     };
 
@@ -241,7 +293,7 @@ try {
     };
 
     // Prescriptions d'un séjour (liste, écran B3, validation) ; même principe que le dossier.
-    $carePlans = static function (): CarePlanController {
+    $carePlans = static function () use ($diagnosisService): CarePlanController {
         $pdo = Database::get();
         return new CarePlanController(
             new CarePlanService(
@@ -258,7 +310,9 @@ try {
                 new Transaction($pdo),
                 new AuditEventDao($pdo)
             ),
-            new PlanDefinitionService(new PlanDefinitionDao($pdo))
+            new PlanDefinitionService(new PlanDefinitionDao($pdo)),
+            // Protocoles de soins suggérés par les diagnostics du séjour (US-07).
+            $diagnosisService($pdo)
         );
     };
 
@@ -436,6 +490,26 @@ try {
     $router->get('/evaluations/edit', static fn () => $evaluationController()->editForm());
     $router->post('/evaluations/update', static fn () => $evaluationController()->update());
     $router->post('/evaluations/delete', static fn () => $evaluationController()->delete());
+    // Retours PO du 02/12/2026 : restauration d'une évaluation supprimée par erreur, observation complémentaire.
+    $router->post('/evaluations/restore', static fn () => $evaluationController()->restore());
+    $router->post('/evaluations/notes/create', static fn () => $evaluationController()->addNote());
+    // Bilan spécialisé « Déchocage » : création (UC2), modification avec concurrence optimiste (UC7) et
+    // suppression logique (UC8), validées par un médecin (authentification factice) ; un seul bilan actif par
+    // séjour (409).
+    $shockRoomController = static fn (): ShockRoomController =>
+        new ShockRoomController($shockRoomService(Database::get()));
+    $router->get('/evaluations/shock-room/new', static fn () => $shockRoomController()->newForm());
+    $router->post('/evaluations/shock-room/create', static fn () => $shockRoomController()->create());
+    $router->get('/evaluations/shock-room/edit', static fn () => $shockRoomController()->editForm());
+    $router->post('/evaluations/shock-room/update', static fn () => $shockRoomController()->update());
+    $router->post('/evaluations/shock-room/delete', static fn () => $shockRoomController()->delete());
+    // Diagnostics du séjour (US-07) : poser, changer de statut, retirer ; protocoles suggérés (JSON).
+    $diagnosisController = static fn (): DiagnosisController =>
+        new DiagnosisController($diagnosisService(Database::get()));
+    $router->post('/diagnoses/create', static fn () => $diagnosisController()->create());
+    $router->post('/diagnoses/status', static fn () => $diagnosisController()->status());
+    $router->post('/diagnoses/delete', static fn () => $diagnosisController()->delete());
+    $router->get('/diagnoses/suggested-protocols', static fn () => $diagnosisController()->suggestedProtocols());
     $router->get('/agenda-patient', $getAgenda);
     $router->post('/agenda-patient/soin', $careAction);
     $router->get('/equipes', static fn () => $teamController()->teams());
